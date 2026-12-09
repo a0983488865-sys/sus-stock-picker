@@ -91,6 +91,10 @@ def main():
         e2x = yahoo_full("00631L.TW")
     except Exception as e:
         log("00631L 失敗", e); e2x = []
+    try:
+        einv = yahoo_full("00632R.TW")
+    except Exception as e:
+        log("00632R 失敗", e); einv = []
     tw = yahoo_full("%5ETWII")
     log("0050: %s~%s %d 筆；00631L: %s；加權指數: %s~%s" % (e50[0]["d"], e50[-1]["d"], len(e50),
         ("%s~%s" % (e2x[0]["d"], e2x[-1]["d"])) if e2x else "無", tw[0]["d"], tw[-1]["d"]))
@@ -131,6 +135,20 @@ def main():
         else: r2.append(2 * r50[i] - drag)
     r2[0] = 0.0
 
+    # 反1（00632R）：實際資料；之前用 -r50 - 損耗 模擬
+    actI = {}
+    for i in range(1, len(einv)):
+        r = einv[i]["a"] / einv[i - 1]["a"] - 1
+        actI[einv[i]["d"]] = r if abs(r) < 0.3 else None
+    pi = [(r50[i], actI[d]) for i, d in enumerate(dates) if actI.get(d) is not None and i > 0]
+    dragI = sum(-a - b for a, b in pi) / len(pi) if pi else 0.02 / 252
+    if pi:
+        sy = 1.0; ay = 1.0
+        for a, b in pi: sy *= 1 - a - dragI; ay *= 1 + b
+        log("反1 校準：每年損耗 %.2f%%；重疊期 模擬總倍數 %.2f vs 實際 %.2f（%s起）" % (dragI * 252 * 100, sy, ay, einv[0]["d"]))
+    rI = [actI[d] if actI.get(d) is not None else -r50[i] - dragI for i, d in enumerate(dates)]
+    rI[0] = 0.0
+
     START = 200 + 2   # 讓均線暖機
     D = dates[START:]
     res = {}
@@ -147,6 +165,12 @@ def main():
         add("t2x_%d" % n, "正2 在%d日線上持有、跌破轉現金" % n, rr, tr)
         rr, tr, _ = timing(dates, c50, r2, n, start=START, off_ret=r50)
         add("t2x50_%d" % n, "%d日線上持有正2、跌破換回0050" % n, rr, tr)
+    add("bhinv", "反1 買進持有（長期放空，2014前為模擬）", rI[START:])
+    for n in (60, 200):
+        rr, tr, _ = timing(dates, c50, r50, n, start=START, off_ret=rI)
+        add("t50inv_%d" % n, "放空版：%d日線上0050、跌破改抱反1" % n, rr, tr)
+        rr, tr, _ = timing(dates, c50, r2, n, start=START, off_ret=rI)
+        add("t2xinv_%d" % n, "放空版：%d日線上正2、跌破改抱反1" % n, rr, tr)
     rr, tr, _ = timing(dates, c50, r50, 200, band=0.02, start=START)
     add("t50_200b", "0050 200日線±2%緩衝擇時", rr, tr)
     rr, tr, _ = timing(dates, c50, r2, 200, band=0.02, start=START)
@@ -201,7 +225,7 @@ def main():
         lines.append("\n## 1997起長歷史（含2000、2008崩盤；股息以每年3%估計）%s\n" % res["long"]["span"])
         for nm, c, m in res["long"]["rows"]:
             lines.append("- %s：年化 %.1f%%，最大回撤 %.1f%%" % (nm, c * 100, m * 100))
-    keys = [k for k in ("bh50", "t50_200", "bh2x", "t2x_200", "t2x50_200", "mix_50_2x", "st_idle50", "cs70", "cs70_half") if k in res]
+    keys = [k for k in ("bh50", "t50_200", "t50inv_200", "bh2x", "t2x_200", "t2x50_200", "mix_50_2x", "st_idle50", "cs70", "cs70_half") if k in res]
     lines.append("\n## 逐年報酬\n")
     lines.append("| 年 | " + " | ".join(res[k]["name"] for k in keys) + " |")
     lines.append("|---|" + "---|" * len(keys))

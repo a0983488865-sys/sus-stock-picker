@@ -1009,6 +1009,16 @@ def update_paper(evals, sdate):
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
                     tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
     led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C")
+    # 0050 同期對照（從帳本開始日收盤到今天收盤）
+    try:
+        eb, _ = _yahoo("0050.TW", "1y", "1d")
+        st0 = datetime.date.fromisoformat(str(led.get("start")))
+        b0 = next((b for b in eb if b["d"] >= st0), None)
+        if b0:
+            led["etf"] = dict(start=str(b0["d"]), p0=b0["c"], p1=eb[-1]["c"], d1=str(eb[-1]["d"]), ret=round((eb[-1]["c"] / b0["c"] - 1) * 100, 2))
+            log("0050 同期：%s → %s %+.2f%%" % (b0["d"], eb[-1]["d"], led["etf"]["ret"]))
+    except Exception as ex:
+        log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
     for k, S in (("尾盤版A", led["summaryA"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
     return led
@@ -1020,6 +1030,9 @@ def paper_html(led):
     P = ["<h2>模擬單（自動記錄，不是真的下單）</h2><div class='card'>"]
     P.append("<p>規則：每天的「買進候選」%s，第二天漲到 +%d%% 就賣，沒漲到就收盤賣（隔日沖）。報酬已扣手續費與證交稅約 0.585%%。從 %s 開始累積。</p>" % (
         rule, round(PAPER_TP * 100), h(str(led.get("start", "")))))
+    E = led.get("etf")
+    if E:
+        P.append("<p><b>對照組 0050</b>：同期間（%s 到 %s）買進持有 0050 的報酬 %s。下面 A/B/C 的「累積」是每筆同金額的報酬加總，若長期跑輸 0050，代表不如直接買 0050。</p>" % (h(E["start"]), h(E["d1"]), pct_html(E["ret"])))
     SA = led.get("summaryA", {})
     P.append("<p><b>A 尾盤版</b>：中午清單選出的股票，以當天收盤價買（模擬 13:25 最後一盤買進），隔天漲到 +%d%% 賣，沒漲到收盤賣。</p>" % round(PAPER_TP * 100))
     if SA.get("n"):

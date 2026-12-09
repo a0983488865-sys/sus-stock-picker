@@ -1081,6 +1081,20 @@ def run_site(outdir, workers=4):
     page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     keep_pages_files(outdir, ["intraday.html", "intraday.json"])
+    # 大盤轉多偵測（與上一個交易日比較）
+    try:
+        try:
+            pm = http_json(PAGES_URL + "market.json", tries=2)
+        except Exception:
+            pm = {}
+        prev_state = pm.get("prev") if pm.get("date") == str(sdate) else pm.get("state")
+        mk = dict(date=str(sdate), state=M["state"], prev=prev_state)
+        with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
+            json.dump(mk, f, ensure_ascii=False)
+        turned = prev_state is not None and prev_state != "多頭" and M["state"] == "多頭"
+        log("MARKET_TURN date=%s prev=%s now=%s turned_bull=%s" % (sdate, prev_state, M["state"], "YES" if turned else "NO"))
+    except Exception as ex:
+        log("⚠ 大盤轉多偵測失敗：%s" % ex)
     try:
         led = update_paper(evals, sdate)
         with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:

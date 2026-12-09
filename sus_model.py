@@ -1085,6 +1085,7 @@ def run_site(outdir, workers=4):
     try:
         try:
             pm = http_json(PAGES_URL + "market.json", tries=2)
+            if not isinstance(pm, dict): pm = {}
         except Exception:
             pm = {}
         prev_state = pm.get("prev") if pm.get("date") == str(sdate) else pm.get("state")

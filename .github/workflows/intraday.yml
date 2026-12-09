@@ -1,0 +1,37 @@
+name: 盤中尾盤版
+on:
+  schedule:
+    - cron: "30 4 * * 1-5"   # 台灣時間 12:30（週一到週五），GitHub 可能延遲數分鐘
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 計算選股
+        env:
+          TZ: Asia/Taipei
+        run: python sus_model.py --intraday site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

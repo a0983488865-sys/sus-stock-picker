@@ -1848,6 +1848,12 @@ def main():
     global OUT_DIR
     args = [a for a in sys.argv[1:] if a.strip()]
     try:
+        if args and args[0] == "--us":
+            for sym in ("%5ESOX", "%5EIXIC"):
+                bars, _ = _yahoo(sym, "2y", "1d")
+                for b in bars:
+                    print("US,%s,%s,%.4f,%.4f" % (sym.replace("%5E", ""), b["d"], b["o"], b["c"]))
+            return
         if args and args[0] == "--intraday":
             run_intraday(args[1] if len(args) > 1 else "site")
             return

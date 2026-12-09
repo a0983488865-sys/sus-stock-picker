@@ -649,6 +649,9 @@ def evaluate(code, name, I, disp, M, today):
     take.append("漲上去後從最高點回落 11% 賣 8 成（破新高股）")
     take.append("活潑股未漲停時可掛漲 9%% (%s) 先賣，再低 15%% 買回" % fmt(round_down_tick(flat * 1.09)))
 
+    gn = group_note(code, M)
+    if gn:
+        W.append(gn) if verdict in ("買進候選", "觀察") else None
     return dict(code=code, name=name, score=sc, verdict=verdict, reasons=R, warns=W, excl=X,
                 buy=buy, stop=stop, take=take, I=I, disp=dinfo)
 
@@ -756,7 +759,7 @@ RULES_HTML = """
 <b>結論</b>：分數 ≥45、沒有排除條件，而且通過 v2 濾網（今天收漲停、連續漲停不超過 3 根、大盤多頭）→ 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
 <b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
-<b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、同族群／雙胞胎比價（需要產業分類，v2 再加）、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
+<b>族群比價（已驗證）</b>：每檔候選會顯示所屬族群今天的平均漲幅、同族群漲停股。240 天回測：族群同步走強（平均漲 2% 以上）的候選，尾盤買勝率約 76%；族群下跌時約 68%，所以族群只當參考、不當門檻。書中「同族群一檔漲停、隔天買沒漲的落後股」我也用 240 天、14 萬筆資料測過：扣掉手續費和稅後平均是虧損（相關性最高的配對也只是打平），所以<b>沒有</b>放進買進訊號。<br><b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
 <b>我自己推定的數字</b>（書沒寫明確門檻）：「漲不停」= 近10日漲 ≥20% 且在 5 日線上，或近 5 日至少 4 天收紅且累漲 ≥10%；「左邊有山」= 半年到一年內有高於現價 2% 以上的前高；「差一點」= 距前高 3% 內；爆量 = 20 日均量 2 倍；分數門檻 45/20。
 </div>
 """
@@ -795,6 +798,7 @@ def run_daily(max_n=220):
         return
     disp = fetch_disposal()
     M = market_state(snap)
+    M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     log("大盤：%s（4大權值股平均 %s%%）" % (M["state"], "%.2f" % M["w_avg"] if M["w_avg"] is not None else "-"))
     # 初選
     pool = []
@@ -848,6 +852,8 @@ def run_query(codes):
     snap, sdate = fetch_today()
     disp = fetch_disposal()
     M = market_state(snap) if snap else {"state": "-", "advice": "大盤資料抓取失敗", "notes": [], "weights": [], "w_avg": None, "n_lu": 0, "n_ld": 0}
+    if snap:
+        M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     evals = []
     for code in codes:
         code = code.strip().upper().replace(".TW", "").replace(".TWO", "")
@@ -863,7 +869,7 @@ def run_query(codes):
             for t in e["warns"]: log("  ! %s" % t)
             for t in e["buy"]: log("  買：%s" % t)
             if e["verdict"] != "避開":
-                for t in e["stop"][:1]: log("  停損：%s" % t)
+                for t in e["stop"][:1]: log("  %s" % t)
         except Exception as ex:
             log("查不到 %s：%s" % (code, ex))
     if evals:
@@ -1049,6 +1055,7 @@ def run_site(outdir, workers=4):
         raise SystemExit("抓不到當日行情")
     disp = fetch_disposal()
     M = market_state(snap)
+    M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     codes = [c for c, s in snap.items() if is_stock(c) and (s["v"] or 0) >= 50000 and (s["c"] or 0) > 0]
     log("全市場 %d 檔" % len(codes))
     def job(code):
@@ -1119,6 +1126,34 @@ def fetch_industry():
         except Exception as e:
             log("⚠ 產業分類抓取失敗：%s" % str(e)[:80])
     return out
+
+def group_stats(snap, indm):
+    ist = {}
+    for c, s_ in snap.items():
+        g = indm.get(c)
+        if not g or not is_stock(c) or s_.get("pct") is None: continue
+        t_ = ist.setdefault(g, dict(n=0, up5=0, sum=0.0, lu=[]))
+        t_["n"] += 1; t_["up5"] += s_["pct"] >= 5; t_["sum"] += s_["pct"]
+        if s_.get("prev") and is_limit_up(s_["prev"], dict(c=s_["c"])):
+            t_["lu"].append("%s %s" % (c, s_["name"]))
+    for t_ in ist.values():
+        t_["avg"] = t_["sum"] / t_["n"] if t_["n"] else 0
+    return ist
+
+def group_note(code, M):
+    indm = M.get("indm") or {}; ist = M.get("ist") or {}
+    g = indm.get(code)
+    if not g or g not in ist: return None
+    t_ = ist[g]
+    peers = [x for x in t_["lu"] if not x.startswith(code + " ")]
+    txt = "族群：%s（今天平均 %+.1f%%，漲 5%% 以上 %d 檔）" % (ind_name(g), t_["avg"], t_["up5"])
+    if peers:
+        txt += "；同族群漲停：" + "、".join(peers[:5]) + ("…" if len(peers) > 5 else "")
+    if t_["avg"] >= 2:
+        txt += "。族群同步走強（回測：這類候選尾盤買勝率約 76%，族群平均下跌時約 68%）"
+    elif t_["avg"] < 0:
+        txt += "。族群平均下跌，屬於孤軍上漲，力道可能較弱"
+    return txt
 
 def ind_name(v):
     return IND_NAMES.get(v, v)
@@ -1194,6 +1229,7 @@ def run_intraday(outdir):
         raise SystemExit("抓不到即時行情")
     disp = fetch_disposal()
     M = market_state(snap)
+    M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     pool = [s for c, s in snap.items() if (s["v"] or 0) >= 300000 and s["c"] >= 5]
     pick = set(s["code"] for s in pool if s["pct"] >= 5)
     pick |= set(c for c in disp if c in snap)

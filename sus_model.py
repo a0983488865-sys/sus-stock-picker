@@ -11,11 +11,12 @@
 import sys, os, json, re, time, math, datetime, html, webbrowser, traceback
 import urllib.request, urllib.error, ssl
 
-VERSION = "v1 (2026-12)"
+VERSION = "v2 (2026-12-09)"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "報告")
 CACHE_DIR = os.path.join(HERE, "暫存資料")
 LOG = []
+BARS = {}
 DUMP = os.environ.get("SUS_DUMP") == "1"
 
 def log(msg):
@@ -595,6 +596,18 @@ def evaluate(code, name, I, disp, M, today):
         verdict = "不符合"
     if M.get("state") == "空頭" and verdict == "買進候選":
         verdict = "觀察"
+    # v2 濾網（240 天回測驗證）：收漲停鎖住、連續漲停不超過 3 根、大盤多頭，才列買進候選
+    if verdict == "買進候選":
+        why = []
+        if not I["limit_up"]:
+            why.append("今天沒有收在漲停（回測：沒收漲停的隔天勝率只有約五成）")
+        if I["lu_streak"] > 3:
+            why.append("已連續 %d 根漲停，隔天跌停風險變高（回測約 8~13%%）" % I["lu_streak"])
+        if M.get("state") not in (None, "多頭"):
+            why.append("大盤不是多頭（回測：震盪盤隔天跌停機率加倍）")
+        if why:
+            verdict = "觀察"
+            W.extend("濾網：" + w for w in why)
 
     # ---- 買點（明天用：今天收盤 = 明天平盤）
     flat = c
@@ -740,7 +753,7 @@ RULES_HTML = """
 <b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
 <b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（連續處置 +5、明天出關 +10）；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
 <b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10。<br>
-<b>結論</b>：分數 ≥45 且沒有排除條件 → 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
+<b>結論</b>：分數 ≥45、沒有排除條件，而且通過 v2 濾網（今天收漲停、連續漲停不超過 3 根、大盤多頭）→ 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
 <b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
 <b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、同族群／雙胞胎比價（需要產業分類，v2 再加）、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
@@ -756,6 +769,7 @@ def analyze(code, snap, disp, M, today):
     s = snap.get(code)
     bars, ath, mk = fetch_history(code, s["mkt"] if s else None)
     bars = merge_today(bars, s)
+    BARS[code] = bars
     I = indicators(bars, ath)
     name = (s or {}).get("name") or (disp.get(code) or {}).get("name") or code
     return evaluate(code, name, I, disp, M, I["date"])
@@ -857,6 +871,115 @@ def run_query(codes):
                       render("個股查詢：%s" % "、".join("%s %s" % (e["code"], e["name"]) for e in evals), M, evals, mode="query"))
 
 
+# ---------------------------------------------------------------- 模擬單（每天自動記錄、隔天對帳）
+PAGES_URL = "https://a0983488865-sys.github.io/sus-stock-picker/"
+PAPER_BUY_DISC = 0.0      # 掛價 = 平盤 × (1 - 折扣)；回測後調整
+PAPER_TP = 0.06           # 第二天漲到 +6% 先賣（賣8買8 的精神，回測後調整）
+COST = 0.00585            # 來回手續費+證交稅估計
+
+def paper_limit(close):
+    return round_up_tick(close * (1 - PAPER_BUY_DISC)) if PAPER_BUY_DISC > 0 else None  # None=開盤市價
+
+def next_bar(bars, d):
+    for b in bars:
+        if b["d"] > d:
+            return b
+    return None
+
+def update_paper(evals, sdate):
+    try:
+        led = http_json(PAGES_URL + "paper.json", tries=2)
+        if not isinstance(led, dict) or "orders" not in led:
+            raise ValueError
+    except Exception:
+        led = {"orders": [], "start": str(sdate)}
+        log("模擬單：建立新帳本")
+    today = sdate
+    # 同一天重跑：移除今天建立的委託
+    led["orders"] = [o for o in led["orders"] if o["d0"] != str(today)]
+    for o in led["orders"]:
+        if o["st"] in ("closed", "unfilled"):
+            continue
+        bars = BARS.get(o["code"])
+        if not bars:
+            try:
+                bars, _, _ = fetch_history(o["code"])
+            except Exception:
+                continue
+        d0 = datetime.date.fromisoformat(o["d0"])
+        b1 = next_bar(bars, d0)
+        if not b1 or b1["d"] > today:
+            continue
+        if o["st"] == "pending":
+            lim = o.get("lim")
+            if lim is None:
+                o["buy"] = b1["o"]
+            elif b1["l"] <= lim:
+                o["buy"] = min(b1["o"], lim)
+            else:
+                o["st"] = "unfilled"; o["d1"] = str(b1["d"]); continue
+            o["st"] = "filled"; o["d1"] = str(b1["d"])
+        if o["st"] == "filled":
+            b2 = next_bar(bars, b1["d"])
+            if not b2 or b2["d"] > today:
+                continue
+            tp = round_down_tick(o["buy"] * (1 + PAPER_TP))
+            if b2["o"] >= tp:
+                o["sell"] = b2["o"]; o["how"] = "開盤達標"
+            elif b2["h"] >= tp:
+                o["sell"] = tp; o["how"] = "盤中 +%d%% 賣" % round(PAPER_TP * 100)
+            else:
+                o["sell"] = b2["c"]; o["how"] = "收盤賣"
+            o["d2"] = str(b2["d"]); o["st"] = "closed"
+            o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
+    for e in evals:
+        if e["verdict"] != "買進候選":
+            continue
+        c = e["I"]["c"]
+        led["orders"].append(dict(d0=str(today), code=e["code"], name=e["name"], ref=c, lim=paper_limit(c), sc=e["score"], st="pending"))
+    led["updated"] = str(today)
+    closed = [o for o in led["orders"] if o["st"] == "closed"]
+    tried = [o for o in led["orders"] if o["st"] in ("closed", "unfilled", "filled")]
+    S = dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
+             avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
+             tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
+    led["summary"] = S
+    log("模擬單：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
+    return led
+
+def paper_html(led):
+    h = html.escape
+    S = led.get("summary", {})
+    rule = ("隔天開盤市價買" if PAPER_BUY_DISC == 0 else "隔天掛平盤下 %.0f%% 買（沒跌到就不成交）" % (PAPER_BUY_DISC * 100))
+    P = ["<h2>模擬單（自動記錄，不是真的下單）</h2><div class='card'>"]
+    P.append("<p>規則：每天的「買進候選」%s，第二天漲到 +%d%% 就賣，沒漲到就收盤賣（隔日沖）。報酬已扣手續費與證交稅約 0.585%%。從 %s 開始累積。</p>" % (
+        rule, round(PAPER_TP * 100), h(str(led.get("start", "")))))
+    if S.get("n"):
+        P.append("<div class='mk'><div>已結算<br><span class='big'>%d 筆</span></div><div>勝率<br><span class='big'>%.0f%%</span></div><div>平均每筆<br><span class='big'>%s</span></div><div>累積（每筆同金額）<br><span class='big'>%s</span></div><div>成交率<br><span class='big'>%.0f%%</span></div></div>" % (
+            S["n"], S["win"] * 100 / S["n"], pct_html(S["avg"]), pct_html(S["tot"]), S["fill"]))
+    else:
+        P.append("<p>還沒有結算的模擬單，明天起開始累積。</p>")
+    pend = [o for o in led["orders"] if o["st"] in ("pending", "filled")]
+    if pend:
+        P.append("<b>進行中</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>狀態</th><th>掛價/買價</th></tr>")
+        for o in pend[-30:]:
+            st = "等明天買進" if o["st"] == "pending" else "已買進，明天賣"
+            px = fmt(o.get("buy")) if o["st"] == "filled" else ("開盤市價" if o.get("lim") is None else fmt(o["lim"]))
+            P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"]), st, px))
+        P.append("</table>")
+    done = [o for o in led["orders"] if o["st"] in ("closed", "unfilled")]
+    if done:
+        P.append("<b>最近結果</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>買</th><th>賣</th><th>報酬</th></tr>")
+        for o in done[-40:][::-1]:
+            if o["st"] == "unfilled":
+                P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td colspan=3>沒跌到掛價，未成交</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"])))
+            else:
+                P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s（%s）</td><td>%s</td></tr>" % (
+                    h(o["d0"]), h(o["code"]), h(o["name"]), fmt(o["buy"]), fmt(o["sell"]), h(o.get("how", "")), pct_html(o["ret"])))
+        P.append("</table>")
+    P.append("</div>")
+    return "".join(P)
+
 # ---------------------------------------------------------------- 網站版（GitHub Actions 每天跑，手機看）
 def eval_to_dict(e):
     I = e["I"]
@@ -926,7 +1049,15 @@ def run_site(outdir, workers=4):
     daily = [e for e in evals if (e["I"]["pct"] >= 5 or e["code"] in top_val or e["code"] in disp) and snap[e["code"]]["v"] >= 300000]
     page = render("蘇松平選股 每日清單 %s" % d, M, daily)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
-    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + "<h2>模型怎麼選股", 1)
+    try:
+        led = update_paper(evals, sdate)
+        with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:
+            json.dump(led, f, ensure_ascii=False, separators=(",", ":"))
+        ptxt = paper_html(led)
+    except Exception as ex:
+        log("⚠ 模擬單失敗：%s" % ex)
+        ptxt = ""
+    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + ptxt + "<h2>模型怎麼選股", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
@@ -1017,6 +1148,16 @@ def run_backtest(days=60, workers=4, outdir=None):
             st = stats.setdefault(e["verdict"], dict(n=0, up=0, h6=0, c6=0, lu=0, r1=0.0, r5=0.0, ld=0))
             st["n"] += 1; st["up"] += r1 > 0; st["h6"] += h1 >= 6; st["c6"] += r1 >= 6; st["lu"] += lu1
             st["ld"] += is_limit_down(bars[i]["c"], nb); st["r1"] += r1; st["r5"] += r5
+            c0 = bars[i]["c"]; tp = c0 * 1.06
+            sc_ = nb["o"] if nb["o"] >= tp else (tp if nb["h"] >= tp else nb["c"])
+            rc = (sc_ / c0 - 1 - COST) * 100
+            ro = 0.0
+            if i + 2 < len(bars):
+                n2_ = bars[i + 2]; tpo = nb["o"] * 1.06
+                so = n2_["o"] if n2_["o"] >= tpo else (tpo if n2_["h"] >= tpo else n2_["c"])
+                ro = (so / nb["o"] - 1 - COST) * 100
+            st.setdefault("rc", 0.0); st.setdefault("wc", 0); st.setdefault("ro", 0.0); st.setdefault("wo", 0)
+            st["rc"] += rc; st["wc"] += rc > 0; st["ro"] += ro; st["wo"] += ro > 0
             if DUMP:
                 n2 = bars[min(i + 2, len(bars) - 1)]
                 body = b_ = bars[i]
@@ -1037,6 +1178,13 @@ def run_backtest(days=60, workers=4, outdir=None):
         n = st["n"]
         log("%s | %d | %.0f%% | %.0f%% | %.0f%% | %.0f%% | %.0f%% | %+.2f%% | %+.2f%%" % (k, n, st["up"] * 100 / n, st["h6"] * 100 / n, st["c6"] * 100 / n,
             st["lu"] * 100 / n, st["ld"] * 100 / n, st["r1"] / n, st["r5"] / n))
+    log("")
+    log("模擬交易（已扣成本 0.585%）：A=當天尾盤買、隔天 +6% 或收盤賣；B=隔天開盤買、第三天 +6% 或收盤賣")
+    for k in ("買進候選", "觀察"):
+        st = stats.get(k)
+        if st and st["n"]:
+            n = st["n"]
+            log("%s | A 勝率 %.0f%% 平均 %+.2f%% | B 勝率 %.0f%% 平均 %+.2f%%" % (k, st["wc"] * 100 / n, st["rc"] / n, st["wo"] * 100 / n, st["ro"] / n))
     log("")
     log("最近 15 筆買進候選：")
     for r in rows[-15:]:

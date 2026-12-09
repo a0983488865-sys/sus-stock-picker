@@ -907,6 +907,8 @@ def update_paper(evals, sdate):
                     led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
                                               sc=x["s"], st="filled", buy=bars[-1]["c"], mode="A"))
             log("模擬單：記錄尾盤版 %d 檔" % len(intra.get("picks", [])))
+        else:
+            log("模擬單：尾盤版資料日期 %s 與今天 %s 不同，略過" % (intra.get("date"), today))
     except Exception as ex:
         log("模擬單：今天沒有尾盤版資料（%s）" % str(ex)[:60])
     for o in led["orders"]:

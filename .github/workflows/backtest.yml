@@ -1,0 +1,22 @@
+name: 回測
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "回測天數"
+        default: "60"
+permissions:
+  contents: read
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 回測
+        env:
+          TZ: Asia/Taipei
+        run: python sus_model.py --backtest ${{ github.event.inputs.days }}

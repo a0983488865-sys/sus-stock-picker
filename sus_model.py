@@ -932,10 +932,120 @@ def run_site(outdir, workers=4):
         json.dump(dict(date=d, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
     log("網站已輸出到 %s" % outdir)
 
+# ---------------------------------------------------------------- 回測
+def classify_market(w_avg, tx, tx20, tx60, lu, ld):
+    score = 0
+    if tx and tx60:
+        score += 1 if tx >= tx60 else -1
+        score += 1 if tx >= tx20 else -1
+    if w_avg is not None:
+        if w_avg <= -3: score -= 2
+        elif w_avg < -1: score -= 1
+        elif w_avg > 1: score += 1
+    if ld > lu and ld >= 10: score -= 1
+    if lu > ld * 3 and lu >= 20: score += 1
+    return "多頭" if score >= 2 else ("空頭" if score <= -2 else "震盪")
+
+def run_backtest(days=60, workers=4, outdir=None):
+    from concurrent.futures import ThreadPoolExecutor
+    log("== 回測最近 %d 個交易日 ==" % days)
+    snap, sdate = fetch_snapshot()
+    codes = [c for c, s in snap.items() if is_stock(c) and (s["v"] or 0) >= 50000]
+    log("股票池 %d 檔（今天有成交的普通股）" % len(codes))
+    def job(code):
+        s = snap.get(code)
+        for mk in (["TWO", "TW"] if s and s["mkt"] == "TWO" else ["TW", "TWO"]):
+            try:
+                bars, _ = _yahoo("%s.%s" % (code, mk), "2y", "1d")
+                if len(bars) < 80: continue
+                try:
+                    mb, _ = _yahoo("%s.%s" % (code, mk), "max", "1mo")
+                except Exception:
+                    mb = []
+                for b in bars:
+                    for k in ("o", "h", "l", "c"): b[k] = round(b[k], 2)
+                return code, (s or {}).get("name", code), bars, mb
+            except Exception:
+                pass
+        return None
+    data = {}
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for i, r in enumerate(ex.map(job, codes), 1):
+            if r: data[r[0]] = r[1:]
+            if i % 300 == 0: log("  下載 %d/%d" % (i, len(codes)))
+    log("取得 %d 檔歷史" % len(data))
+    tw, _ = _yahoo("%5ETWII", "2y", "1d")
+    txd = {b["d"]: i for i, b in enumerate(tw)}
+    txc = [b["c"] for b in tw]
+    # 交易日：以台積電日期為準
+    ref = data.get("2330", (None, [b for b in tw]))[1]
+    alld = [b["d"] for b in ref]
+    test_days = alld[-(days + 1):-1]   # 最後一天沒有「隔天」可驗證
+    idx = {c: {b["d"]: i for i, b in enumerate(v[1])} for c, v in data.items()}
+    stats = {}
+    rows = []
+    for d in test_days:
+        # 當天全市場
+        day = []
+        lu = ld = 0
+        for c, (name, bars, mb) in data.items():
+            i = idx[c].get(d)
+            if i is None or i < 61 or i + 1 >= len(bars): continue
+            b, pb = bars[i], bars[i - 1]
+            pct = (b["c"] / pb["c"] - 1) * 100
+            if is_limit_up(pb["c"], b): lu += 1
+            if is_limit_down(pb["c"], b): ld += 1
+            day.append((c, name, bars, mb, i, pct, b["c"] * b["v"], b["v"]))
+        w = [x[5] for x in day if x[0] in ("2330", "2454", "2317", "2382")]
+        ti = txd.get(d)
+        state = classify_market(sum(w) / len(w) if w else None, txc[ti] if ti is not None else None,
+                                ma(txc[:ti + 1], 20) if ti is not None else None, ma(txc[:ti + 1], 60) if ti is not None else None, lu, ld)
+        M = {"state": state}
+        topv = set(x[0] for x in sorted(day, key=lambda x: -x[6])[:60])
+        for (c, name, bars, mb, i, pct, val, vol) in day:
+            if vol < 300000 or not (pct >= 5 or c in topv): continue
+            month1 = d.replace(day=1)
+            ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
+            I = indicators(bars[:i + 1], ath)
+            e = evaluate(c, name, I, {}, M, d)
+            nb = bars[i + 1]
+            r1 = (nb["c"] / bars[i]["c"] - 1) * 100
+            h1 = (nb["h"] / bars[i]["c"] - 1) * 100
+            r5 = (bars[min(i + 5, len(bars) - 1)]["c"] / bars[i]["c"] - 1) * 100
+            lu1 = is_limit_up(bars[i]["c"], nb)
+            st = stats.setdefault(e["verdict"], dict(n=0, up=0, h6=0, c6=0, lu=0, r1=0.0, r5=0.0, ld=0))
+            st["n"] += 1; st["up"] += r1 > 0; st["h6"] += h1 >= 6; st["c6"] += r1 >= 6; st["lu"] += lu1
+            st["ld"] += is_limit_down(bars[i]["c"], nb); st["r1"] += r1; st["r5"] += r5
+            if e["verdict"] == "買進候選":
+                rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))
+    log("")
+    log("回測期間 %s ~ %s（%d 天），隔天＝下一個交易日" % (test_days[0], test_days[-1], len(test_days)))
+    log("分類 | 檔次 | 隔天收紅 | 隔天盤中曾漲6% | 隔天收漲6%以上 | 隔天漲停 | 隔天跌停 | 隔天平均 | 5天平均")
+    for k in ("買進候選", "觀察", "不符合", "避開"):
+        st = stats.get(k)
+        if not st or not st["n"]: continue
+        n = st["n"]
+        log("%s | %d | %.0f%% | %.0f%% | %.0f%% | %.0f%% | %.0f%% | %+.2f%% | %+.2f%%" % (k, n, st["up"] * 100 / n, st["h6"] * 100 / n, st["c6"] * 100 / n,
+            st["lu"] * 100 / n, st["ld"] * 100 / n, st["r1"] / n, st["r5"] / n))
+    log("")
+    log("最近 15 筆買進候選：")
+    for r in rows[-15:]:
+        log("  %s %s %s %d分 → 隔天收 %+.1f%%、盤中最高 %+.1f%%、5天 %+.1f%%%s（大盤%s）" % (r[0], r[1], r[2], r[3], r[4], r[5], r[6], " 漲停" if r[7] else "", r[8]))
+    last = [r for r in rows if r[0] == test_days[-1]]
+    log("")
+    log("%s 選出 → %s 驗證：" % (test_days[-1], alld[-1]))
+    for r in last:
+        log("  %s %s %d分 → 隔天收 %+.1f%%、盤中最高 %+.1f%%%s" % (r[1], r[2], r[3], r[4], r[5], " 漲停" if r[7] else ""))
+    if not last:
+        log("  （當天沒有買進候選）")
+
 def main():
     global OUT_DIR
     args = [a for a in sys.argv[1:] if a.strip()]
     try:
+        if args and args[0] == "--backtest":
+            run_backtest(int(args[1]) if len(args) > 1 else 60)
+            return
         if args and args[0] == "--site":
             run_site(args[1] if len(args) > 1 else "site")
             return

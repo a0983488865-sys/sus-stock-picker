@@ -705,7 +705,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
     h = html.escape
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     P = ['<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>%s</title><style>%s</style></head><body><div class="wrap">' % (h(title), CSS)]
-    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜蘇松平選股模型 %s｜僅供參考，不是投資建議</div>" % (h(title), now, VERSION))
+    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜小誠誠短線選股模型 %s（依蘇松平選股術規則）｜僅供參考，不是投資建議</div>" % (h(title), now, VERSION))
     if M:
         st = M.get("state", "-")
         P.append("<h2>大盤判斷</h2><div class='card'><div class='mk'>")
@@ -830,7 +830,7 @@ def run_daily(max_n=220):
     nb = sum(1 for e in evals if e["verdict"] == "買進候選")
     nw = sum(1 for e in evals if e["verdict"] == "觀察")
     log("完成：買進候選 %d 檔、觀察 %d 檔" % (nb, nw))
-    content = render("蘇松平選股 每日清單 %s" % d, M, evals)
+    content = render("小誠誠短線選股模型 每日清單 %s" % d, M, evals)
     save_and_open("每日清單_%s.html" % d, content)
     # 也存一份 JSON 方便之後比對
     try:
@@ -1069,8 +1069,8 @@ def run_site(outdir, workers=4):
     # 每日清單只放初選條件內的股票（漲5%以上、成交值前60、處置股），和電腦版一致
     top_val = set(c for c in sorted(codes, key=lambda c: -snap[c]["val"])[:60])
     daily = [e for e in evals if (e["I"]["pct"] >= 5 or e["code"] in top_val or e["code"] in disp) and snap[e["code"]]["v"] >= 300000]
-    page = render("蘇松平選股 每日清單 %s" % d, M, daily)
-    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
+    page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
+    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     keep_pages_files(outdir, ["intraday.html", "intraday.json"])
     try:
         led = update_paper(evals, sdate)
@@ -1160,8 +1160,8 @@ def run_intraday(outdir):
             "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
             "回測：這種買法勝率約 73%%、平均每筆 +3%%（扣成本），但仍有約 3%% 隔天跌停，請先用 3 成資金或零股。"
             "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now)
-    page = render("蘇松平選股 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)
-    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
+    page = render("小誠誠短線選股模型 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)
+    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "intraday.json"), "w", encoding="utf-8") as f:

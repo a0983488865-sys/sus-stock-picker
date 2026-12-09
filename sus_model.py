@@ -1118,6 +1118,21 @@ render();
 </script>
 """
 
+STALE_HTML = """
+<div id='stale' class='card' style='display:none;border:2px solid #d0021b'></div>
+<script>
+{
+const DD='__DATE__';
+const now=new Date(); const t=new Date(now.getTime()+(now.getTimezoneOffset()+480)*60000); // 台灣時間
+let last=new Date(t); if(t.getHours()<17) last.setDate(last.getDate()-1);
+while(last.getDay()===0||last.getDay()===6) last.setDate(last.getDate()-1);
+const ld=last.getFullYear()+'-'+String(last.getMonth()+1).padStart(2,'0')+'-'+String(last.getDate()).padStart(2,'0');
+if(DD<ld){const el=document.getElementById('stale'); el.style.display='block';
+el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（遇到國定假日休市則屬正常）。手動更新：用手機打開 <a href="https://github.com/a0983488865-sys/Sus-Stock-Picker/actions/workflows/daily.yml">這個 GitHub 頁面</a>（需登入），按右邊「Run workflow」→ 再按綠色「Run workflow」，約 6 分鐘後重新整理本頁。';}
+}
+</script>
+"""
+
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
     log("== 網站版：計算全市場 ==")
@@ -1190,6 +1205,7 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 模擬單失敗：%s" % ex)
         ptxt = ""
+    page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div><h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:

@@ -2,6 +2,7 @@ name: 每日選股
 on:
   schedule:
     - cron: "30 8 * * 1-5"   # 台灣時間 16:30（週一到週五）
+    - cron: "17 9 * * 1-5"   # 台灣時間 17:17 備援
     - cron: "0 11 * * 1-5"   # 台灣時間 19:00 再更新一次
   workflow_dispatch: {}
 permissions:

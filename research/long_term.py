@@ -104,57 +104,52 @@ def main():
             r = ser[i]["a"] / ser[i - 1]["a"] - 1
             if abs(r) > 0.12: log("  注意 %s %s 單日 %.1f%%（可能是分割未調整）" % (name, ser[i]["d"], r * 100))
 
-    # --------- 以 0050 交易日為主軸
-    dates = [b["d"] for b in e50]
-    r50 = [0.0] + [e50[i]["a"] / e50[i - 1]["a"] - 1 for i in range(1, len(e50))]
-    # 修正明顯的分割錯誤（>|25%|）
-    for i, r in enumerate(r50):
-        if abs(r) > 0.25:
-            log("  修正 0050 %s %.1f%% → 0" % (dates[i], r * 100)); r50[i] = 0.0
+    # --------- 主軸用加權指數交易日（1997起）。0050 在 Yahoo 的 2014 年前資料有錯 →
+    # 2014 前用「加權指數漲跌 + 每年3%股息」代替 0050；之後用 0050 實際還原價，異常日(與指數差>3%)也改用指數
+    tw = [b for b in tw if b["c"] > 0]
+    dates = [b["d"] for b in tw]
+    rTW = [0.0] + [tw[i]["c"] / tw[i - 1]["c"] - 1 for i in range(1, len(tw))]
+    def act_map(ser):
+        m = {}
+        for i in range(1, len(ser)):
+            if (ser[i]["d"] - ser[i - 1]["d"]).days > 10: continue
+            m[ser[i]["d"]] = ser[i]["a"] / ser[i - 1]["a"] - 1
+        return m
+    a50 = act_map(e50); a2 = act_map(e2x); aI = act_map(einv)
+    r50 = []; bad = 0
+    for i, d in enumerate(dates):
+        x = a50.get(d)
+        if d >= datetime.date(2014, 1, 3) and x is not None and abs(x - rTW[i]) < 0.03: r50.append(x)
+        else:
+            if d >= datetime.date(2014, 1, 3): bad += 1
+            r50.append(rTW[i] + 0.03 / 252)
+    r50[0] = 0.0
+    log("0050：2014前用指數+3%%股息代替；2014後異常/缺漏 %d 天改用指數" % bad)
     c50 = [1.0]
     for r in r50[1:]: c50.append(c50[-1] * (1 + r))
-    m2x = {b["d"]: b for b in e2x}
-    act2 = {}
-    for i in range(1, len(e2x)):
-        r = e2x[i]["a"] / e2x[i - 1]["a"] - 1
-        if abs(r) > 0.3: r = None
-        act2[e2x[i]["d"]] = r
-    # 校準模擬正2：r2 = 2*r50 - drag
-    pairs = [(r50[i], act2[d]) for i, d in enumerate(dates) if act2.get(d) is not None and i > 0]
-    if pairs:
-        drag = sum(2 * a - b for a, b in pairs) / len(pairs)
-        te = math.sqrt(sum((2 * a - drag - b) ** 2 for a, b in pairs) / len(pairs)) * math.sqrt(252)
-        sim_y = 1.0; act_y = 1.0
-        for a, b in pairs: sim_y *= 1 + 2 * a - drag; act_y *= 1 + b
-        log("正2 校準：每年損耗 %.2f%%，追蹤誤差 %.1f%%/年；重疊期 模擬總倍數 %.2f vs 實際 %.2f" % (drag * 252 * 100, te * 100, sim_y, act_y))
-    else:
-        drag = 0.03 / 252
-    r2 = []
-    for i, d in enumerate(dates):
-        if act2.get(d) is not None: r2.append(act2[d])
-        else: r2.append(2 * r50[i] - drag)
-    r2[0] = 0.0
+    def lev(actual, k, label):
+        pairs = [(r50[i], actual[d]) for i, d in enumerate(dates) if i and actual.get(d) is not None and abs(actual[d] - k * r50[i]) < 0.05]
+        drag = sum(k * a - b for a, b in pairs) / len(pairs) if pairs else 0.02 / 252
+        out = []; used = 0
+        for i, d in enumerate(dates):
+            x = actual.get(d)
+            if i and x is not None and abs(x - k * r50[i]) < 0.05: out.append(x); used += 1
+            else: out.append(k * r50[i] - drag)
+        out[0] = 0.0
+        if pairs:
+            sy = ay = 1.0
+            for a, b in pairs: sy *= 1 + k * a - drag; ay *= 1 + b
+            log("%s：用實際資料 %d 天，其餘模擬；每年損耗 %.2f%%；重疊期 模擬 %.2f 倍 vs 實際 %.2f 倍" % (label, used, drag * 252 * 100, sy, ay))
+        return out
+    r2 = lev(a2, 2, "正2(00631L)")
+    rI = lev(aI, -1, "反1(00632R)")
 
-    # 反1（00632R）：實際資料；之前用 -r50 - 損耗 模擬
-    actI = {}
-    for i in range(1, len(einv)):
-        r = einv[i]["a"] / einv[i - 1]["a"] - 1
-        actI[einv[i]["d"]] = r if abs(r) < 0.3 else None
-    pi = [(r50[i], actI[d]) for i, d in enumerate(dates) if actI.get(d) is not None and i > 0]
-    dragI = sum(-a - b for a, b in pi) / len(pi) if pi else 0.02 / 252
-    if pi:
-        sy = 1.0; ay = 1.0
-        for a, b in pi: sy *= 1 - a - dragI; ay *= 1 + b
-        log("反1 校準：每年損耗 %.2f%%；重疊期 模擬總倍數 %.2f vs 實際 %.2f（%s起）" % (dragI * 252 * 100, sy, ay, einv[0]["d"]))
-    rI = [actI[d] if actI.get(d) is not None else -r50[i] - dragI for i, d in enumerate(dates)]
-    rI[0] = 0.0
-
-    START = 200 + 2   # 讓均線暖機
+    START = 202   # 讓均線暖機（約1998年中起）
     D = dates[START:]
     res = {}
     def add(key, name, rets, trades=None, note=""):
         st = stats(D, rets); st["name"] = name; st["trades"] = trades; st["note"] = note
-        st["yearly"] = yearly(D, rets); res[key] = st
+        st["yearly"] = yearly(D, rets); st["rets"] = rets; res[key] = st
     add("bh50", "0050 買進持有", r50[START:])
     add("bh2x", "正2 買進持有（2014前為模擬）", r2[START:])
     cash = [CASH_Y / 252] * len(dates)
@@ -189,24 +184,6 @@ def main():
         return out
     add("mix_50_2x", "一半0050＋一半正2（每月再平衡，約1.5倍）", mix(0.5, r50, r2))
 
-    # 長歷史（1997起）：加權指數＋估計股息3%/年
-    twd = [b["d"] for b in tw]; twr = [0.0] + [tw[i]["c"] / tw[i - 1]["c"] - 1 + 0.03 / 252 for i in range(1, len(tw))]
-    twc = [b["c"] for b in tw]
-    if len(tw) > 400:
-        Dl = twd[202:]
-        bh = stats(Dl, twr[202:])
-        tt, trn, _ = timing(twd, twc, twr, 200, start=202)
-        tm = stats(Dl, tt)
-        t2s = [2 * r - drag for r in twr]
-        bh2 = stats(Dl, t2s[202:])
-        tt2, _, _ = timing(twd, twc, t2s, 200, start=202)
-        tm2 = stats(Dl, tt2)
-        res["long"] = dict(span="%s~%s" % (Dl[0], Dl[-1]), rows=[
-            ("加權報酬指數(估) 買進持有", bh["cagr"], bh["mdd"]),
-            ("加權 200日線擇時", tm["cagr"], tm["mdd"]),
-            ("模擬正2 買進持有", bh2["cagr"], bh2["mdd"]),
-            ("模擬正2 200日線擇時", tm2["cagr"], tm2["mdd"])])
-
     # ------------------------------------------------ 短線模型（簡化版）長期回測
     st_res = shortterm(dates, r50, START)
     for k, v in st_res.items():
@@ -221,8 +198,18 @@ def main():
     for k, v in res.items():
         if k == "long": continue
         lines.append("| %s | %.1f%% | %.1f%% | %.1f%% | %.2f | %.1f | %s |" % (v["name"], v["cagr"] * 100, v["mdd"] * 100, v["vol"] * 100, v["sharpe"], v["final"], v["trades"] if v["trades"] is not None else "-"))
+    for y0, y1 in ((1998, 2008), (2009, 2019), (2015, 2026), (2020, 2026)):
+        idx = [i for i, d in enumerate(D) if y0 <= d.year <= y1]
+        if len(idx) < 300: continue
+        lines.append("\n## 分段 %d~%d\n" % (y0, y1))
+        lines.append("| 方案 | 年化報酬 | 最大回撤 |")
+        lines.append("|---|---|---|")
+        for k, v in res.items():
+            if k == "long": continue
+            st2 = stats([D[i] for i in idx], [v["rets"][i] for i in idx])
+            lines.append("| %s | %.1f%% | %.1f%% |" % (v["name"], st2["cagr"] * 100, st2["mdd"] * 100))
     if "long" in res:
-        lines.append("\n## 1997起長歷史（含2000、2008崩盤；股息以每年3%估計）%s\n" % res["long"]["span"])
+        lines.append("\n## 1997起長歷史（含2000、2008崩盤；股息以每年3%%估計）%s\n" % res["long"]["span"])
         for nm, c, m in res["long"]["rows"]:
             lines.append("- %s：年化 %.1f%%，最大回撤 %.1f%%" % (nm, c * 100, m * 100))
     keys = [k for k in ("bh50", "t50_200", "t50inv_200", "bh2x", "t2x_200", "t2x50_200", "mix_50_2x", "st_idle50", "cs70", "cs70_half") if k in res]
@@ -234,7 +221,7 @@ def main():
     lines.append("\n## 紀錄\n")
     lines += ["    " + s for s in LOG]
     open(os.path.join(OUT, "results.md"), "w", encoding="utf-8").write("\n".join(lines))
-    js = {k: {kk: vv for kk, vv in v.items() if kk != "navs"} for k, v in res.items()}
+    js = {k: {kk: vv for kk, vv in v.items() if kk not in ("navs", "rets")} for k, v in res.items()}
     js["_dates"] = [str(d) for d in D]
     for k in keys: js[k]["nav_month"] = [round(v["navs"][i], 4) for i in range(len(D)) if i == len(D) - 1 or D[i].month != D[i + 1].month]
     js["_month_dates"] = [str(D[i]) for i in range(len(D)) if i == len(D) - 1 or D[i].month != D[i + 1].month]

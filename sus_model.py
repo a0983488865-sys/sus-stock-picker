@@ -1025,7 +1025,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                     d, c, e["verdict"], e["score"], I["pct"], I["vol_ratio"], (b_["h"] - b_["c"]) / rng, I["lu_streak"], I["limit_up"], I["touched_lu"],
                     I["new_ath"], I["new_high_250"], I["ret5"], I["ret10"], (b_["c"] / I["ma20"] - 1) * 100 if I["ma20"] else 0, I["lu_20"], state,
                     nb["o"] / b_["c"], nb["h"] / b_["c"], nb["l"] / b_["c"], nb["c"] / b_["c"], n2["c"] / b_["c"], is_limit_down(b_["c"], nb),
-                    b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]), flush=True)
+                    b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]) + ",%.4f,%.4f,%.4f,%s" % (n2["o"] / b_["c"], n2["h"] / b_["c"], n2["l"] / b_["c"], "1" if i + 2 < len(bars) else "0"), flush=True)
             if e["verdict"] == "買進候選":
                 rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))
     log("")

@@ -788,7 +788,7 @@ def save_and_open(name, content):
 
 def run_daily(max_n=220):
     log("== 蘇松平選股模型 %s：產生今日清單 ==" % VERSION)
-    snap, sdate = fetch_snapshot()
+    snap, sdate = fetch_today()
     if not snap:
         log("❌ 抓不到當日行情，請確認網路後再試。")
         save_and_open("錯誤.html", render("執行失敗", None, []))
@@ -845,7 +845,7 @@ def run_daily(max_n=220):
 
 def run_query(codes):
     log("== 蘇松平選股模型 %s：查詢 %s ==" % (VERSION, " ".join(codes)))
-    snap, sdate = fetch_snapshot()
+    snap, sdate = fetch_today()
     disp = fetch_disposal()
     M = market_state(snap) if snap else {"state": "-", "advice": "大盤資料抓取失敗", "notes": [], "weights": [], "w_avg": None, "n_lu": 0, "n_ld": 0}
     evals = []
@@ -1044,7 +1044,7 @@ fetch('data.json').then(r=>r.json()).then(j=>{DATA=j;document.getElementById('re
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
     log("== 網站版：計算全市場 ==")
-    snap, sdate = fetch_snapshot()
+    snap, sdate = fetch_today()
     if not snap:
         raise SystemExit("抓不到當日行情")
     disp = fetch_disposal()
@@ -1131,6 +1131,25 @@ def keep_pages_files(outdir, names):
                 f.write(data)
         except Exception as e:
             log("（保留 %s 失敗：%s）" % (n, str(e)[:50]))
+
+def fetch_today():
+    """收盤後：證交所開放資料常要到晚上才更新，優先用即時行情 API 的今日收盤資料"""
+    base, bdate = fetch_snapshot()
+    if not base:
+        return base, bdate
+    try:
+        live, ldate = fetch_live(base)
+    except Exception as e:
+        log("⚠ 即時行情失敗，改用開放資料：%s" % e)
+        return base, bdate
+    if live and ldate and len(live) > 500 and (not bdate or ldate >= bdate):
+        log("使用 %s 的即時行情收盤資料（開放資料日期 %s）" % (ldate, bdate))
+        for c, s in live.items():
+            b = base.get(c)
+            if b and ldate == bdate:
+                s["val"] = b["val"] or s["val"]
+        return live, ldate
+    return base, bdate
 
 def run_intraday(outdir):
     log("== 盤中尾盤版 ==")

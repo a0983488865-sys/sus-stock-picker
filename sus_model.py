@@ -1090,6 +1090,39 @@ def run_site(outdir, workers=4):
         json.dump(dict(date=d, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
     log("網站已輸出到 %s" % outdir)
 
+# ---------------------------------------------------------------- 產業分類（族群）
+IND_NAMES = {"01": "水泥", "02": "食品", "03": "塑膠", "04": "紡織", "05": "電機機械", "06": "電器電纜", "08": "玻璃陶瓷", "09": "造紙",
+             "10": "鋼鐵", "11": "橡膠", "12": "汽車", "14": "建材營造", "15": "航運", "16": "觀光餐旅", "17": "金融保險", "18": "貿易百貨",
+             "19": "綜合", "20": "其他", "21": "化學", "22": "生技醫療", "23": "油電燃氣", "24": "半導體", "25": "電腦週邊", "26": "光電",
+             "27": "通信網路", "28": "電子零組件", "29": "電子通路", "30": "資訊服務", "31": "其他電子", "32": "文化創意", "33": "農業科技",
+             "34": "電子商務", "35": "綠能環保", "36": "數位雲端", "37": "運動休閒", "38": "居家生活"}
+IND_URLS = ["https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"]
+
+def fetch_industry():
+    out = {}
+    for url in IND_URLS:
+        try:
+            rows = http_json(url, tries=2)
+            if rows:
+                ks = list(rows[0].keys())
+                kc = next((k for k in ks if "代號" in k or k.lower() in ("securitiescompanycode", "code")), None)
+                ki = next((k for k in ks if "產業" in k or "industry" in k.lower()), None)
+                if not kc or not ki:
+                    log("⚠ 產業欄位找不到：%s" % ks[:12]); continue
+                n = 0
+                for r in rows:
+                    c = str(r.get(kc, "")).strip(); v = str(r.get(ki, "")).strip()
+                    if c and v:
+                        v = v.zfill(2) if v.isdigit() else v
+                        out[c] = v; n += 1
+                log("產業分類 %s：%d 檔" % (url.split("/")[-1], n))
+        except Exception as e:
+            log("⚠ 產業分類抓取失敗：%s" % str(e)[:80])
+    return out
+
+def ind_name(v):
+    return IND_NAMES.get(v, v)
+
 # ---------------------------------------------------------------- 盤中尾盤版
 MIS = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={q}&json=1&delay=0&_={t}"
 
@@ -1204,6 +1237,46 @@ def classify_market(w_avg, tx, tx20, tx60, lu, ld):
     if lu > ld * 3 and lu >= 20: score += 1
     return "多頭" if score >= 2 else ("空頭" if score <= -2 else "震盪")
 
+def group_dump(d, day, INDM, state):
+    """配對/落後股研究：當天漲停股 L，同族群、近60日報酬相關係數高、股價相近、今天沒怎麼漲的 P → 記錄 P 隔天表現"""
+    try:
+        import numpy as np
+    except Exception:
+        return
+    byg = {}
+    for x in day:
+        g = INDM.get(x[0])
+        if g: byg.setdefault(g, []).append(x)
+    for g, xs in byg.items():
+        if len(xs) < 3: continue
+        rets = []
+        for x in xs:
+            bars, i = x[2], x[4]
+            cl = np.array([b["c"] for b in bars[max(0, i - 60):i + 1]], float)
+            r = np.diff(cl) / cl[:-1] if len(cl) > 10 else np.zeros(60)
+            r = np.pad(r, (60 - len(r), 0)) if len(r) < 60 else r[-60:]
+            rets.append(r)
+        R = np.array(rets)
+        sd = R.std(axis=1); sd[sd == 0] = 1
+        Z = (R - R.mean(axis=1, keepdims=True)) / sd[:, None]
+        C = Z @ Z.T / 60.0
+        lus = [k for k, x in enumerate(xs) if is_limit_up(x[2][x[4] - 1]["c"], x[2][x[4]])]
+        nlu = len(lus)
+        for k, x in enumerate(xs):
+            if x[7] < 300000: continue
+            bars, i = x[2], x[4]
+            if i + 2 >= len(bars): continue
+            b0, n1, n2 = bars[i], bars[i + 1], bars[i + 2]
+            best = -1.0; leader_px = 0
+            for L in lus:
+                if L == k: continue
+                if C[k, L] > best:
+                    best = C[k, L]; leader_px = xs[L][2][xs[L][4]]["c"]
+            pr = (b0["c"] / leader_px) if leader_px else 0
+            print("GRP,%s,%s,%s,%d,%.2f,%.3f,%.2f,%d,%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d" % (
+                d, x[0], g, nlu, x[5], best, pr, is_limit_up(bars[i - 1]["c"], b0), state,
+                n1["o"] / b0["c"], n1["h"] / b0["c"], n1["l"] / b0["c"], n1["c"] / b0["c"], n2["o"] / b0["c"], n2["h"] / b0["c"], n2["c"] / b0["c"], len(xs)), flush=True)
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     log("== 回測最近 %d 個交易日 ==" % days)
@@ -1232,6 +1305,7 @@ def run_backtest(days=60, workers=4, outdir=None):
             if r: data[r[0]] = r[1:]
             if i % 300 == 0: log("  下載 %d/%d" % (i, len(codes)))
     log("取得 %d 檔歷史" % len(data))
+    INDM = fetch_industry()
     tw, _ = _yahoo("%5ETWII", "2y", "1d")
     txd = {b["d"]: i for i, b in enumerate(tw)}
     txc = [b["c"] for b in tw]
@@ -1260,6 +1334,15 @@ def run_backtest(days=60, workers=4, outdir=None):
                                 ma(txc[:ti + 1], 20) if ti is not None else None, ma(txc[:ti + 1], 60) if ti is not None else None, lu, ld)
         M = {"state": state}
         topv = set(x[0] for x in sorted(day, key=lambda x: -x[6])[:60])
+        # 族群強度
+        ist = {}
+        for x in day:
+            g = INDM.get(x[0])
+            if not g: continue
+            t_ = ist.setdefault(g, [0, 0, 0.0])
+            t_[0] += 1; t_[1] += x[5] >= 5; t_[2] += x[5]
+        if DUMP:
+            group_dump(d, day, INDM, state)
         for (c, name, bars, mb, i, pct, val, vol) in day:
             if vol < 300000 or not (pct >= 5 or c in topv): continue
             month1 = d.replace(day=1)
@@ -1292,7 +1375,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                     d, c, e["verdict"], e["score"], I["pct"], I["vol_ratio"], (b_["h"] - b_["c"]) / rng, I["lu_streak"], I["limit_up"], I["touched_lu"],
                     I["new_ath"], I["new_high_250"], I["ret5"], I["ret10"], (b_["c"] / I["ma20"] - 1) * 100 if I["ma20"] else 0, I["lu_20"], state,
                     nb["o"] / b_["c"], nb["h"] / b_["c"], nb["l"] / b_["c"], nb["c"] / b_["c"], n2["c"] / b_["c"], is_limit_down(b_["c"], nb),
-                    b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]) + ",%.4f,%.4f,%.4f,%s" % (n2["o"] / b_["c"], n2["h"] / b_["c"], n2["l"] / b_["c"], "1" if i + 2 < len(bars) else "0"), flush=True)
+                    b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]) + ",%.4f,%.4f,%.4f,%s" % (n2["o"] / b_["c"], n2["h"] / b_["c"], n2["l"] / b_["c"], "1" if i + 2 < len(bars) else "0")
+                      + ",%s,%d,%d,%.2f" % (INDM.get(c, "NA"), ist.get(INDM.get(c), [0])[0], ist.get(INDM.get(c), [0, 0])[1], (ist[INDM[c]][2] / ist[INDM[c]][0]) if INDM.get(c) in ist else 0), flush=True)
             if e["verdict"] == "買進候選":
                 rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))
     log("")

@@ -1075,7 +1075,7 @@ def eval_to_dict(e):
 
 SEARCH_HTML = """
 <h2>查詢個股（全市場）</h2><div class='card'>
-<input id='q' inputmode='numeric' placeholder='輸入代號或名稱'> <button id='go'>查詢</button>
+<input id='q' type='search' autocomplete='off' placeholder='輸入代號或名稱，例如 2330 或 台積電' style='width:min(320px,70vw)'> <button id='go'>查詢</button>
 <div id='res' style='margin-top:10px'>載入全市場資料中…</div></div>
 <script>
 {
@@ -1087,7 +1087,7 @@ function show(){
   const q=document.getElementById('q').value.trim(); const box=document.getElementById('res');
   if(!DATA){box.textContent='資料還在載入，請稍等';return}
   if(!q){box.textContent='';return}
-  const hits=DATA.stocks.filter(d=>d.code===q||d.name.includes(q)).slice(0,5);
+  const hits=DATA.stocks.filter(d=>d.code===q||d.code.startsWith(q)&&/^[0-9]+$/.test(q)&&q.length>=3||d.name.includes(q)).slice(0,5);
   if(!hits.length){box.textContent='找不到 '+q+'（可能今天成交太少或不是普通股）';return}
   box.innerHTML=hits.map(d=>'<div class="card"><b style="font-size:18px">'+esc(d.code)+' '+esc(d.name)+'</b> 收 '+esc(d.c)+
    ' <span class="'+(d.p>0?'up':d.p<0?'dn':'')+'">'+(d.p>0?'+':'')+esc(d.p)+'%</span> <span class="tag '+(vc[d.v]||'t-no')+'">'+esc(d.v)+'</span> '+esc(d.s)+' 分'+
@@ -1095,7 +1095,11 @@ function show(){
    (d.v==='避開'?'':ul('停損',d.st)+ul('停利／賣出',d.tk))+'<div class="small">'+esc(d.m)+'</div></div>').join('');
 }
 document.getElementById('go').addEventListener('click',show);
-document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')show()});
+const qi=document.getElementById('q'); let comp=false;
+qi.addEventListener('compositionstart',()=>comp=true);
+qi.addEventListener('compositionend',()=>{comp=false;show()});
+qi.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&!comp)show()});
+qi.addEventListener('input',()=>{if(!comp&&qi.value.trim().length>=2)show()});
 fetch('data.json').then(r=>r.json()).then(j=>{DATA=j;document.getElementById('res').textContent='已載入 '+j.stocks.length+' 檔（資料日 '+j.date+'）';}).catch(()=>{document.getElementById('res').textContent='全市場資料載入失敗'});
 }
 </script>

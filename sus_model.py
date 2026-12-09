@@ -1202,6 +1202,37 @@ el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（
 </script>
 """
 
+def core_html(M, led):
+    """0050 核心 + 短線衛星 配置建議"""
+    h = html.escape
+    try:
+        eb, _ = _yahoo("0050.TW", "2y", "1d")
+        cl = [b["c"] for b in eb]
+        p, m200 = cl[-1], (sum(cl[-200:]) / 200 if len(cl) >= 200 else None)
+    except Exception as ex:
+        log("⚠ 0050 核心資料失敗：%s" % str(ex)[:60]); return ""
+    above = m200 is not None and p >= m200
+    SA = (led or {}).get("summaryA", {}) or {}
+    n = SA.get("n", 0)
+    ok = n >= 20 and SA["win"] * 100 / n >= 60 and SA["avg"] > 1
+    st = M.get("state")
+    if not ok:
+        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，目前 %d 筆），最多用零股試單。" % n
+    elif st == "多頭":
+        sat = "可以出手：用這 3 成資金做尾盤隔日沖（每次只用其中一部分，分散多檔）。"
+    elif st == "震盪":
+        sat = "減量：最多動用衛星資金的 1/3，只做最強的漲停股。"
+    else:
+        sat = "放現金：大盤偏空，衛星不出手。"
+    core = ("0050 在 200 日線之上，長期趨勢偏多，核心照常長抱。" if above else
+            "0050 跌破 200 日線，長期趨勢轉弱。仍建議長抱為主；如果怕大跌，可把核心暫時轉成現金，等站回 200 日線再買回（研究：這樣年化報酬約少 0.5%，但最大跌幅從約 -65% 降到約 -29%）。")
+    return ("<h2>資金配置（0050 核心 + 短線衛星）</h2><div class='card'><div class='mk'>"
+            "<div>0050 收盤<br><span class='big'>%s</span></div><div>200 日均線<br><span class='big'>%s</span></div>"
+            "<div>長期趨勢<br><span class='big %s'>%s</span></div></div>"
+            "<p><b>核心 70%%：0050 長抱。</b>%s</p><p><b>衛星 30%%：短線。</b>%s</p>"
+            "<p class='small'>依長期回測（1998~2026）：只買 0050 年化約 9.9%%；建議配置是 70%% 0050 + 30%% 短線衛星，每季再平衡一次回到 7:3。</p></div>") % (
+        fmt(p), fmt(m200), "up" if above else "dn", "偏多（200日線上）" if above else "轉弱（200日線下）", h(core), h(sat))
+
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
     log("== 網站版：計算全市場 ==")
@@ -1266,6 +1297,7 @@ def run_site(outdir, workers=4):
         log("MARKET_TURN date=%s prev=%s now=%s turned_bull=%s" % (sdate, prev_state, M["state"], "YES" if turned else "NO"))
     except Exception as ex:
         log("⚠ 大盤轉多偵測失敗：%s" % ex)
+    led = {}
     try:
         led = update_paper(evals, sdate)
         with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:
@@ -1274,6 +1306,11 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 模擬單失敗：%s" % ex)
         ptxt = ""
+    try:
+        chtml = core_html(M, led)
+    except Exception as ex:
+        log("⚠ 資金配置區失敗：%s" % ex); chtml = ""
+    page = page.replace("<h2>大盤判斷</h2>", chtml + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div><h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)

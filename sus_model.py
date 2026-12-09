@@ -915,6 +915,10 @@ def run_site(outdir, workers=4):
             if i % 200 == 0: log("  進度 %d/%d" % (i, len(codes)))
     d = (sdate or datetime.date.today()).isoformat()
     log("完成 %d 檔：買進候選 %d、觀察 %d" % (len(evals), sum(e["verdict"] == "買進候選" for e in evals), sum(e["verdict"] == "觀察" for e in evals)))
+    for e in sorted(evals, key=lambda e: -e["score"]):
+        if e["verdict"] in ("買進候選", "觀察"):
+            log("  %s %s %s %d分 收%s %+.1f%% | %s | %s" % (e["code"], e["name"], e["verdict"], e["score"], fmt(e["I"]["c"]), e["I"]["pct"],
+                "、".join(t.split("（")[0] for _, t in e["reasons"]), "、".join(w.split("：")[0][:16] for w in e["warns"])))
     os.makedirs(outdir, exist_ok=True)
     # 每日清單只放初選條件內的股票（漲5%以上、成交值前60、處置股），和電腦版一致
     top_val = set(c for c in sorted(codes, key=lambda c: -snap[c]["val"])[:60])

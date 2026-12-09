@@ -925,8 +925,14 @@ def update_paper(evals, sdate):
             for x in intra.get("picks", []):
                 bars = BARS.get(x["code"])
                 if bars and bars[-1]["d"] == today:
+                    tb = bars[-1]
+                    locked = len(bars) >= 2 and is_limit_up(bars[-2]["c"], tb) and tb["l"] >= tb["c"] - 1e-6
+                    if locked:  # 一字鎖死（整天沒打開）：尾盤排隊幾乎買不到
+                        led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
+                                                  sc=x["s"], st="unfilled", mode="A", note="一字鎖死買不到"))
+                        continue
                     led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
-                                              sc=x["s"], st="filled", buy=bars[-1]["c"], mode="A"))
+                                              sc=x["s"], st="filled", buy=tb["c"], mode="A"))
             log("模擬單：記錄尾盤版 %d 檔" % len(intra.get("picks", [])))
         else:
             log("模擬單：尾盤版資料日期 %s 與今天 %s 不同，略過" % (intra.get("date"), today))
@@ -1067,7 +1073,7 @@ def paper_html(led):
         P.append("<b>最近結果</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>買</th><th>賣</th><th>報酬</th></tr>")
         for o in done[-40:][::-1]:
             if o["st"] == "unfilled":
-                P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td colspan=3>沒跌到掛價，未成交</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"])))
+                P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td colspan=3>%s</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"]), h(o.get("note") or "沒跌到掛價，未成交")))
             else:
                 P.append("<tr><td>%s %s</td><td>%s</td><td>%s</td><td>%s</td><td>%s（%s）</td><td>%s</td></tr>" % (
                     h(o.get("mode", "B")), h(o["d0"]), h(o["code"]), h(o["name"]), fmt(o["buy"]), fmt(o["sell"]), h(o.get("how", "")), pct_html(o["ret"])))
@@ -1821,7 +1827,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                     I["new_ath"], I["new_high_250"], I["ret5"], I["ret10"], (b_["c"] / I["ma20"] - 1) * 100 if I["ma20"] else 0, I["lu_20"], state,
                     nb["o"] / b_["c"], nb["h"] / b_["c"], nb["l"] / b_["c"], nb["c"] / b_["c"], n2["c"] / b_["c"], is_limit_down(b_["c"], nb),
                     b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]) + ",%.4f,%.4f,%.4f,%s" % (n2["o"] / b_["c"], n2["h"] / b_["c"], n2["l"] / b_["c"], "1" if i + 2 < len(bars) else "0")
-                      + ",%s,%d,%d,%.2f" % (INDM.get(c, "NA"), ist.get(INDM.get(c), [0])[0], ist.get(INDM.get(c), [0, 0])[1], (ist[INDM[c]][2] / ist[INDM[c]][0]) if INDM.get(c) in ist else 0), flush=True)
+                      + ",%s,%d,%d,%.2f" % (INDM.get(c, "NA"), ist.get(INDM.get(c), [0])[0], ist.get(INDM.get(c), [0, 0])[1], (ist[INDM[c]][2] / ist[INDM[c]][0]) if INDM.get(c) in ist else 0)
+                      + ",%.4f,%.4f,%.4f,%d" % (b_["o"] / b_["c"], b_["l"] / b_["c"], b_["h"] / b_["c"], b_["v"]), flush=True)
             if e["verdict"] == "買進候選":
                 cands.setdefault(c, []).append((c, i))
                 rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))

@@ -1202,6 +1202,8 @@ el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（
 </script>
 """
 
+CORE_STATE = {}
+
 def core_html(M, led):
     """0050 核心 + 短線衛星 配置建議"""
     h = html.escape
@@ -1210,12 +1212,14 @@ def core_html(M, led):
         cl = [b["c"] for b in eb]
         p, m200 = cl[-1], (sum(cl[-200:]) / 200 if len(cl) >= 200 else None)
     except Exception as ex:
-        log("⚠ 0050 核心資料失敗：%s" % str(ex)[:60]); return ""
+        log("⚠ 0050 核心資料失敗：%s" % str(ex)[:60]); CORE_STATE.clear(); return ""
     above = m200 is not None and p >= m200
     SA = (led or {}).get("summaryA", {}) or {}
     n = SA.get("n", 0)
     ok = n >= 20 and SA["win"] * 100 / n >= 60 and SA["avg"] > 1
     st = M.get("state")
+    CORE_STATE.update(core="above" if above else "below", p=p, m200=m200)
+    CORE_STATE["sat"] = "cash" if (not ok or st not in ("多頭", "震盪")) else ("go" if st == "多頭" else "reduce")
     if not ok:
         sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，目前 %d 筆），最多用零股試單。" % n
     elif st == "多頭":
@@ -1291,8 +1295,9 @@ def run_site(outdir, workers=4):
             pm = {}
         prev_state = pm.get("prev") if pm.get("date") == str(sdate) else pm.get("state")
         mk = dict(date=str(sdate), state=M["state"], prev=prev_state)
-        with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
-            json.dump(mk, f, ensure_ascii=False)
+        for k in ("core", "sat"):
+            mk["prev_" + k] = pm.get("prev_" + k) if pm.get("date") == str(sdate) else pm.get(k)
+        mk["prev_date"] = pm.get("prev_date") if pm.get("date") == str(sdate) else pm.get("date")
         turned = prev_state is not None and prev_state != "多頭" and M["state"] == "多頭"
         log("MARKET_TURN date=%s prev=%s now=%s turned_bull=%s" % (sdate, prev_state, M["state"], "YES" if turned else "NO"))
     except Exception as ex:
@@ -1311,6 +1316,26 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 資金配置區失敗：%s" % ex); chtml = ""
     page = page.replace("<h2>大盤判斷</h2>", chtml + "<h2>大盤判斷</h2>", 1)
+    # 配置狀態變化通知（交給晚上的通知排程讀 log）
+    try:
+        mk = locals().get("mk") or dict(date=str(sdate), state=M["state"])
+        mk["core"] = CORE_STATE.get("core"); mk["sat"] = CORE_STATE.get("sat")
+        with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
+            json.dump(mk, f, ensure_ascii=False)
+        SATN = {"cash": "放現金", "go": "可以出手（尾盤隔日沖）", "reduce": "減量（只用衛星資金 1/3）"}
+        if mk.get("prev_core") and mk["core"] and mk["core"] != mk["prev_core"]:
+            if mk["core"] == "below":
+                log("ALERT date=%s 0050 跌破 200 日線（收 %s、均線 %s）：核心可考慮暫時轉現金，等站回再買回" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
+            else:
+                log("ALERT date=%s 0050 站回 200 日線（收 %s、均線 %s）：若先前轉現金，可買回 0050 核心" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
+        if mk.get("prev_sat") and mk["sat"] and mk["sat"] != mk["prev_sat"]:
+            log("ALERT date=%s 衛星建議改變：%s → %s" % (sdate, SATN.get(mk["prev_sat"]), SATN.get(mk["sat"])))
+        pdt = mk.get("prev_date")
+        if pdt and sdate and sdate.month in (1, 4, 7, 10) and str(pdt)[5:7] != "%02d" % sdate.month:
+            log("ALERT date=%s 新的一季開始：請把資金調回 0050 七成、短線衛星三成（再平衡）" % sdate)
+        log("CORE_STATE date=%s core=%s sat=%s" % (sdate, mk.get("core"), mk.get("sat")))
+    except Exception as ex:
+        log("⚠ 配置通知失敗：%s" % ex)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div><h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)

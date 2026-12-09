@@ -1,0 +1,965 @@
+# -*- coding: utf-8 -*-
+"""
+蘇松平短線選股模型 v1
+- 依「蘇松平選股術」書中規則，自動抓台股公開免費資料，產出每日候選股清單，並可查詢單一股票。
+- 只用 Python 標準函式庫，不需安裝套件。
+用法：
+  python sus_model.py              產生今日清單（報告存成 HTML 並自動打開）
+  python sus_model.py 2330 3231    查詢指定股票
+資料來源：證交所 OpenAPI、櫃買中心 OpenAPI（當日行情、處置股）、Yahoo 奇摩股市/Yahoo Finance 圖表資料（歷史日K）。
+"""
+import sys, os, json, re, time, math, datetime, html, webbrowser, traceback
+import urllib.request, urllib.error, ssl
+
+VERSION = "v1 (2026-12)"
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT_DIR = os.path.join(HERE, "報告")
+CACHE_DIR = os.path.join(HERE, "暫存資料")
+LOG = []
+
+def log(msg):
+    LOG.append(msg)
+    try:
+        print(msg, flush=True)
+    except Exception:
+        pass
+
+# ---------------------------------------------------------------- 網路
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
+
+def http_json(url, tries=3, wait=1.0):
+    last = None
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json,*/*"})
+            with urllib.request.urlopen(req, timeout=25) as r:
+                raw = r.read()
+            txt = raw.decode("utf-8-sig", errors="replace").strip()
+            return json.loads(txt)
+        except Exception as e:
+            last = e
+            time.sleep(wait * (i + 1))
+    raise RuntimeError("讀取失敗 %s : %s" % (url, last))
+
+def num(x):
+    if x is None:
+        return None
+    if isinstance(x, (int, float)):
+        return float(x)
+    s = str(x).replace(",", "").replace("+", "").strip()
+    s = s.replace("X", "").replace("除權息", "").replace("除息", "").replace("除權", "")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+def roc_to_date(s):
+    """'1151209' / '115/12/09' / '2026-12-09' / '20261209' -> date"""
+    if s is None:
+        return None
+    s = str(s).strip()
+    m = re.match(r"^(\d{2,3})[/\-.]?(\d{1,2})[/\-.]?(\d{1,2})$", s)
+    if m and len(m.group(1)) <= 3 and int(m.group(1)) < 1000:
+        y, mo, d = int(m.group(1)) + 1911, int(m.group(2)), int(m.group(3))
+        try:
+            return datetime.date(y, mo, d)
+        except ValueError:
+            return None
+    m = re.match(r"^(\d{4})[/\-.]?(\d{1,2})[/\-.]?(\d{1,2})$", s)
+    if m:
+        try:
+            return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    return None
+
+def all_dates_in(s):
+    out = []
+    for m in re.finditer(r"(\d{2,4})[/\-.](\d{1,2})[/\-.](\d{1,2})", str(s)):
+        y = int(m.group(1))
+        if y < 1000:
+            y += 1911
+        try:
+            out.append(datetime.date(y, int(m.group(2)), int(m.group(3))))
+        except ValueError:
+            pass
+    return out
+
+def pick(d, *keys):
+    for k in keys:
+        if k in d and d[k] not in (None, ""):
+            return d[k]
+    # 模糊比對
+    for k in keys:
+        for kk in d:
+            if k.lower() in kk.lower() and d[kk] not in (None, ""):
+                return d[kk]
+    return None
+
+# ---------------------------------------------------------------- 台股價格規則
+def tick(p):
+    if p < 10: return 0.01
+    if p < 50: return 0.05
+    if p < 100: return 0.1
+    if p < 500: return 0.5
+    if p < 1000: return 1.0
+    return 5.0
+
+def round_down_tick(p):
+    t = tick(p)
+    v = math.floor(p / t + 1e-9) * t
+    if tick(v) != t:  # 跨級距
+        t = tick(v); v = math.floor(p / t + 1e-9) * t
+    return round(v, 2)
+
+def round_up_tick(p):
+    t = tick(p)
+    v = math.ceil(p / t - 1e-9) * t
+    return round(v, 2)
+
+def limit_up(prev):
+    return round_down_tick(prev * 1.10)
+
+def limit_down(prev):
+    return round_up_tick(prev * 0.90)
+
+def fmt(p):
+    if p is None:
+        return "-"
+    if p >= 100:
+        return ("%.1f" % p).rstrip("0").rstrip(".")
+    return ("%.2f" % p).rstrip("0").rstrip(".")
+
+# 書中提到的整數關卡（10/100/150/200/500/1000），另補常見關卡
+ROUND_LEVELS = [10, 20, 30, 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 2500, 3000, 4000, 5000]
+
+def level_above(p):
+    for L in ROUND_LEVELS:
+        if L > p:
+            return L
+    return None
+
+def level_below_or_eq(p):
+    r = None
+    for L in ROUND_LEVELS:
+        if L <= p:
+            r = L
+    return r
+
+# ---------------------------------------------------------------- 資料抓取
+TWSE_DAY_ALL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+TPEX_DAY_ALL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+TWSE_PUNISH = "https://openapi.twse.com.tw/v1/announcement/punish"
+TPEX_PUNISH = "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information"
+YAHOO = "https://query{h}.finance.yahoo.com/v8/finance/chart/{sym}?range={rng}&interval={itv}&includeAdjustedClose=false"
+
+def fetch_snapshot():
+    """全市場當日行情 -> {code: dict}"""
+    snap = {}
+    date = None
+    try:
+        rows = http_json(TWSE_DAY_ALL)
+        for r in rows:
+            code = str(pick(r, "Code") or "").strip()
+            c = num(pick(r, "ClosingPrice")); ch = num(pick(r, "Change"))
+            if not code or c is None:
+                continue
+            d = roc_to_date(pick(r, "Date"))
+            if d: date = date or d
+            snap[code] = dict(code=code, name=str(pick(r, "Name") or "").strip(), mkt="TW",
+                              o=num(pick(r, "OpeningPrice")), h=num(pick(r, "HighestPrice")),
+                              l=num(pick(r, "LowestPrice")), c=c, chg=ch,
+                              v=num(pick(r, "TradeVolume")) or 0, val=num(pick(r, "TradeValue")) or 0, date=d)
+        log("上市行情：%d 檔" % len([s for s in snap.values() if s["mkt"] == "TW"]))
+    except Exception as e:
+        log("⚠ 上市行情抓取失敗：%s" % e)
+    try:
+        rows = http_json(TPEX_DAY_ALL)
+        n = 0
+        for r in rows:
+            code = str(pick(r, "SecuritiesCompanyCode", "Code") or "").strip()
+            c = num(pick(r, "Close", "ClosingPrice")); ch = num(pick(r, "Change"))
+            if not code or c is None:
+                continue
+            d = roc_to_date(pick(r, "Date"))
+            if d: date = date or d
+            snap[code] = dict(code=code, name=str(pick(r, "CompanyName", "Name") or "").strip(), mkt="TWO",
+                              o=num(pick(r, "Open")), h=num(pick(r, "High")), l=num(pick(r, "Low")), c=c, chg=ch,
+                              v=num(pick(r, "TradingShares", "TradeVolume")) or 0,
+                              val=num(pick(r, "TransactionAmount", "TradeValue")) or 0, date=d)
+            n += 1
+        log("上櫃行情：%d 檔" % n)
+    except Exception as e:
+        log("⚠ 上櫃行情抓取失敗：%s" % e)
+    for s in snap.values():
+        if s["chg"] is not None and s["c"]:
+            prev = s["c"] - s["chg"]
+            s["prev"] = prev if prev > 0 else None
+        else:
+            s["prev"] = None
+        s["pct"] = (s["c"] / s["prev"] - 1) * 100 if s.get("prev") else None
+    return snap, date
+
+def fetch_disposal():
+    """處置股 -> {code: {start, end, reason}}"""
+    out = {}
+    for url, mk in ((TWSE_PUNISH, "TW"), (TPEX_PUNISH, "TWO")):
+        try:
+            rows = http_json(url)
+            for r in rows:
+                code = str(pick(r, "Code", "SecuritiesCompanyCode") or "").strip()
+                if not code:
+                    continue
+                period = pick(r, "DispositionPeriod", "Period")
+                ds = all_dates_in(period) if period else []
+                if len(ds) < 2:
+                    # 從所有欄位找日期區間
+                    ds = all_dates_in(" ".join(str(v) for v in r.values()))
+                    ds = ds[-2:] if len(ds) >= 2 else ds
+                start, end = (ds[0], ds[-1]) if len(ds) >= 2 else (None, None)
+                reason = str(pick(r, "ReasonsOfDisposition", "DispositionReasons", "Reason") or "")
+                name = str(pick(r, "Name", "CompanyName") or "")
+                prev = out.get(code)
+                if prev and prev.get("end") and end and prev["end"] >= end:
+                    prev["times"] += 1
+                    continue
+                out[code] = dict(start=start, end=end, reason=reason[:60], name=name, mkt=mk,
+                                 times=(prev["times"] + 1) if prev else 1)
+            log("處置股公告（%s）：讀到 %d 筆" % ("上市" if mk == "TW" else "上櫃", len(rows)))
+        except Exception as e:
+            log("⚠ 處置股抓取失敗（%s）：%s" % (mk, e))
+    return out
+
+def _yahoo(sym, rng, itv):
+    last = None
+    for h in (1, 2):
+        try:
+            j = http_json(YAHOO.format(h=h, sym=sym, rng=rng, itv=itv), tries=2)
+            res = j["chart"]["result"][0]
+            ts = res.get("timestamp") or []
+            q = res["indicators"]["quote"][0]
+            bars = []
+            for i, t in enumerate(ts):
+                o, hi, lo, c, v = q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
+                if c is None or hi is None or lo is None:
+                    continue
+                d = datetime.datetime.fromtimestamp(t, tz=datetime.timezone(datetime.timedelta(hours=8))).date()
+                bars.append(dict(d=d, o=o if o is not None else c, h=hi, l=lo, c=c, v=v or 0))
+            return bars, res.get("meta", {})
+        except Exception as e:
+            last = e
+    raise RuntimeError("Yahoo 無資料 %s : %s" % (sym, last))
+
+def fetch_history(code, mkt_hint=None):
+    """回傳 (日K bars, 歷史最高價, 市場)"""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    order = ["TW", "TWO"] if mkt_hint != "TWO" else ["TWO", "TW"]
+    err = None
+    for mk in order:
+        sym = "%s.%s" % (code, mk)
+        try:
+            bars, meta = _yahoo(sym, "2y", "1d")
+            if len(bars) < 30:
+                raise RuntimeError("資料太少")
+            # 歷史最高（月K，快取一天）
+            cf = os.path.join(CACHE_DIR, "ath_%s_%s.json" % (sym, datetime.date.today().isoformat()))
+            ath = None
+            if os.path.exists(cf):
+                try:
+                    ath = json.load(open(cf, encoding="utf-8"))["ath"]
+                except Exception:
+                    ath = None
+            if ath is None:
+                try:
+                    mb, _ = _yahoo(sym, "max", "1mo")
+                    # 不含本月（避免本月含今天）
+                    this_month = datetime.date.today().replace(day=1)
+                    ath = max([b["h"] for b in mb if b["d"] < this_month] or [0])
+                    json.dump({"ath": ath}, open(cf, "w", encoding="utf-8"))
+                except Exception:
+                    ath = None
+            for b in bars:
+                for k in ("o", "h", "l", "c"):
+                    b[k] = round(b[k], 2)
+            return bars, ath, mk
+        except Exception as e:
+            err = e
+    try:
+        if mkt_hint == "TWO":
+            raise RuntimeError("上櫃股無證交所備援")
+        bars = twse_history(code)
+        if len(bars) >= 30:
+            log("  %s 改用證交所月資料" % code)
+            return bars, None, "TW"
+    except Exception as e2:
+        err = "%s / 證交所：%s" % (err, e2)
+    raise RuntimeError("找不到 %s 的歷史資料（%s）" % (code, err))
+
+def twse_history(code, months=13):
+    """備援：證交所個股月成交資訊（僅上市）"""
+    bars = []
+    d = datetime.date.today().replace(day=1)
+    for k in range(months):
+        y, mth = d.year, d.month - k
+        while mth <= 0:
+            mth += 12; y -= 1
+        url = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=%d%02d01&stockNo=%s&response=json" % (y, mth, code)
+        j = http_json(url, tries=2)
+        for r in j.get("data") or []:
+            dd = roc_to_date(r[0]); o, h, l, c = num(r[3]), num(r[4]), num(r[5]), num(r[6])
+            if dd and c:
+                bars.append(dict(d=dd, o=o or c, h=h or c, l=l or c, c=c, v=num(r[1]) or 0))
+        time.sleep(0.6)
+    bars.sort(key=lambda b: b["d"])
+    return bars
+
+def merge_today(bars, s):
+    """若 Yahoo 還沒更新今天，就把官方當日行情接上去"""
+    if not s or not s.get("c") or not s.get("date"):
+        return bars
+    if bars and bars[-1]["d"] >= s["date"]:
+        # 以官方收盤校正
+        if bars[-1]["d"] == s["date"]:
+            b = bars[-1]
+            b["c"] = s["c"]; b["h"] = s["h"] or b["h"]; b["l"] = s["l"] or b["l"]; b["o"] = s["o"] or b["o"]
+            if s["v"]: b["v"] = s["v"]
+        return bars
+    bars.append(dict(d=s["date"], o=s["o"] or s["c"], h=s["h"] or s["c"], l=s["l"] or s["c"], c=s["c"], v=s["v"] or 0))
+    return bars
+
+# ---------------------------------------------------------------- 指標
+def ma(vals, n):
+    if len(vals) < n:
+        return None
+    return sum(vals[-n:]) / n
+
+def is_limit_up(prev, b):
+    if not prev: return False
+    return b["c"] >= limit_up(prev) - 1e-6
+
+def is_limit_down(prev, b):
+    if not prev: return False
+    return b["c"] <= limit_down(prev) + 1e-6
+
+def indicators(bars, ath_prior):
+    """bars 最後一根 = 今天"""
+    closes = [b["c"] for b in bars]
+    vols = [b["v"] for b in bars]
+    t = bars[-1]
+    prev = bars[-2]["c"] if len(bars) >= 2 else None
+    I = dict(date=t["d"], c=t["c"], o=t["o"], h=t["h"], l=t["l"], v=t["v"], prev=prev)
+    I["pct"] = (t["c"] / prev - 1) * 100 if prev else 0.0
+    I["ma5"], I["ma20"], I["ma60"], I["ma240"] = ma(closes, 5), ma(closes, 20), ma(closes, 60), ma(closes, 240)
+    I["ma60_prev"] = ma(closes[:-1], 60)
+    I["vol20"] = ma(vols[:-1], 20) or 0
+    I["vol_ratio"] = (t["v"] / I["vol20"]) if I["vol20"] else 0
+    # 漲停、跌停、連續
+    lu = []; ld = []
+    for i in range(1, len(bars)):
+        lu.append(is_limit_up(bars[i - 1]["c"], bars[i]))
+        ld.append(is_limit_down(bars[i - 1]["c"], bars[i]))
+    I["limit_up"] = bool(lu and lu[-1]); I["limit_down"] = bool(ld and ld[-1])
+    k = 0
+    for x in reversed(lu):
+        if x: k += 1
+        else: break
+    I["lu_streak"] = k
+    k = 0
+    for x in reversed(ld):
+        if x: k += 1
+        else: break
+    I["ld_streak"] = k
+    I["lu_20"] = sum(lu[-20:]); I["lu_60"] = sum(lu[-60:])
+    # 昨天是連續漲停、今天打開
+    k = 0
+    for x in reversed(lu[:-1]):
+        if x: k += 1
+        else: break
+    I["lu_opened"] = (k >= 2 and not I["limit_up"])
+    I["touched_lu"] = prev is not None and t["h"] >= limit_up(prev) - 1e-6
+    # 新高新低
+    hist = bars[:-1]
+    I["high_60"] = max([b["h"] for b in hist[-60:]] or [0])
+    I["high_120"] = max([b["h"] for b in hist[-120:]] or [0])
+    I["high_250"] = max([b["h"] for b in hist[-250:]] or [0])
+    I["low_250"] = min([b["l"] for b in hist[-250:]] or [1e9])
+    allhist_high = max([b["h"] for b in hist] or [0])
+    ath = max(ath_prior or 0, allhist_high)
+    I["ath"] = ath
+    I["new_ath"] = t["c"] > ath > 0
+    I["new_high_250"] = t["c"] > I["high_250"] > 0
+    I["new_high_120"] = t["c"] > I["high_120"] > 0
+    I["new_high_60"] = t["c"] > I["high_60"] > 0
+    I["new_low"] = t["c"] < I["low_250"]
+    # 左邊有山：過去半年~1年(不含最近20天) 有更高的高點
+    left = hist[-250:-20] if len(hist) > 20 else []
+    I["left_peak"] = max([b["h"] for b in left] or [0])
+    I["left_mountain"] = I["left_peak"] > t["c"] * 1.02 and not I["new_high_250"]
+    # 距前高（一年內）
+    I["gap_to_high"] = (I["high_250"] / t["c"] - 1) * 100 if t["c"] else 99
+    # 漲不停（推定）：近10日漲幅≥20%且收在5日線上，或近5日至少4天收紅且累漲≥10%
+    c10 = closes[-11] if len(closes) >= 11 else closes[0]
+    c5 = closes[-6] if len(closes) >= 6 else closes[0]
+    ups5 = sum(1 for i in range(max(1, len(closes) - 5), len(closes)) if closes[i] > closes[i - 1])
+    I["ret10"] = (t["c"] / c10 - 1) * 100
+    I["ret5"] = (t["c"] / c5 - 1) * 100
+    I["nonstop"] = (I["ret10"] >= 20 and I["ma5"] and t["c"] >= I["ma5"]) or (ups5 >= 4 and I["ret5"] >= 10)
+    # 跌不停
+    downs5 = sum(1 for i in range(max(1, len(closes) - 5), len(closes)) if closes[i] < closes[i - 1])
+    I["falling"] = downs5 >= 4 and I["ret5"] <= -10
+    # 均線位置
+    I["above_ma20"] = I["ma20"] is not None and t["c"] >= I["ma20"]
+    I["above_ma60"] = I["ma60"] is not None and t["c"] >= I["ma60"]
+    I["below_ma240"] = I["ma240"] is not None and t["c"] < I["ma240"]
+    back = False
+    if I["ma60"] and len(closes) >= 64:
+        for j in range(1, 4):
+            m_prev = ma(closes[:-j], 60)
+            if m_prev and closes[-j - 1] < m_prev:
+                back = True
+        back = back and I["above_ma60"]
+    I["back_ma60"] = back
+    # 整數關卡
+    I["lvl_above"] = level_above(t["c"])
+    lb = level_below_or_eq(t["c"])
+    I["lvl_cross"] = bool(prev and lb and prev < lb <= t["c"] and t["c"] >= lb + tick(lb))
+    I["lvl_cross_level"] = lb if I["lvl_cross"] else None
+    I["just_under_lvl"] = bool(I["lvl_above"] and t["c"] >= I["lvl_above"] * 0.95)
+    # 波段高點回落
+    I["drop_from_high60"] = (1 - t["c"] / max(I["high_60"], t["h"])) * 100 if I["high_60"] else 0
+    return I
+
+# ---------------------------------------------------------------- 大盤
+WEIGHTS = [("2330", "台積電"), ("2454", "聯發科"), ("2317", "鴻海"), ("2382", "廣達")]
+
+def market_state(snap):
+    M = dict(weights=[], notes=[])
+    pcts = []
+    for code, name in WEIGHTS:
+        s = snap.get(code)
+        if s and s.get("pct") is not None:
+            pcts.append(s["pct"]); M["weights"].append((code, name, s["c"], s["pct"]))
+    M["w_avg"] = sum(pcts) / len(pcts) if pcts else None
+    # 加權指數
+    try:
+        bars, _ = _yahoo("%5ETWII", "1y", "1d")
+        cl = [b["c"] for b in bars]
+        M["taiex"] = cl[-1]; M["taiex_pct"] = (cl[-1] / cl[-2] - 1) * 100
+        M["taiex_ma20"] = ma(cl, 20); M["taiex_ma60"] = ma(cl, 60)
+        M["taiex_date"] = bars[-1]["d"]
+    except Exception as e:
+        M["taiex"] = None
+        log("⚠ 加權指數抓取失敗：%s" % e)
+    # 廣度
+    lu = ld = 0
+    for s in snap.values():
+        if not re.match(r"^[1-9]\d{3}$", s["code"]) or not s.get("prev"):
+            continue
+        b = dict(c=s["c"])
+        if is_limit_up(s["prev"], b): lu += 1
+        if is_limit_down(s["prev"], b): ld += 1
+    M["n_lu"], M["n_ld"] = lu, ld
+    # 判斷
+    score = 0
+    if M.get("taiex") and M.get("taiex_ma60"):
+        score += 1 if M["taiex"] >= M["taiex_ma60"] else -1
+        score += 1 if M["taiex"] >= M["taiex_ma20"] else -1
+    if M["w_avg"] is not None:
+        if M["w_avg"] <= -3: score -= 2
+        elif M["w_avg"] < -1: score -= 1
+        elif M["w_avg"] > 1: score += 1
+    if ld > lu and ld >= 10: score -= 1
+    if lu > ld * 3 and lu >= 20: score += 1
+    if score >= 2:
+        M["state"] = "多頭"; M["advice"] = "可正常操作：先用 3 成資金，有獲利（帳戶淨值增加）才加碼。"
+    elif score <= -2:
+        M["state"] = "空頭"; M["advice"] = "只賣不買、暫停多單；持股降到 1/10，可用 0050 避險，等轉強再換飆股。"
+    else:
+        M["state"] = "震盪"; M["advice"] = "減量操作：買一檔就賣一檔（庫存不增加），多用低掛與零股試單。"
+    if M.get("taiex"):
+        lv = level_above(M["taiex"] / 1000.0)
+        if lv and M["taiex"] >= lv * 1000 * 0.98:
+            M["notes"].append("加權指數接近整數關卡 %d 點，容易震盪，要減量。" % (lv * 1000))
+    if M["w_avg"] is not None and M["w_avg"] <= -3:
+        M["notes"].append("4 大權值股重挫，不投入新資金、果斷減碼；只找逆勢漲停或不跌的股票。")
+    s2330 = snap.get("2330")
+    if s2330 and s2330.get("pct") is not None and s2330["pct"] <= -9:
+        M["notes"].append("領頭羊台積電跌近跌停，盡量不買。")
+    return M
+
+# ---------------------------------------------------------------- 規則判斷（核心）
+def evaluate(code, name, I, disp, M, today):
+    """回傳 dict(score, verdict, reasons, warns, buy, stop, take)"""
+    R = []   # (加分, 說明)
+    W = []   # 警示/扣分
+    X = []   # 排除（避開）
+    sc = 0
+    def add(p, txt):
+        nonlocal sc
+        sc += p; R.append((p, txt))
+
+    c = I["c"]
+    # ---- 加分：三大主軸 漲停 / 破新高 / 漲不停
+    if I["new_ath"]:
+        add(30, "破歷史新高（上檔沒有套牢壓力，天燈理論）")
+    elif I["new_high_250"]:
+        add(22, "破一年新高")
+    elif I["new_high_120"]:
+        add(15, "破半年波段新高")
+    elif I["new_high_60"]:
+        add(8, "破三個月波段新高")
+    if I["limit_up"]:
+        add(20, "今天收漲停")
+        if I["lu_streak"] >= 2:
+            add(15, "連續 %d 根漲停（連 2 根漲停 + 破新高最強）" % I["lu_streak"])
+    elif I["touched_lu"]:
+        add(5, "盤中曾觸及漲停")
+    elif I["pct"] >= 6:
+        add(6, "今天大漲 %.1f%%（接近漲停）" % I["pct"])
+    if I["nonstop"]:
+        add(12, "漲不停（近10日 %+.0f%%，近5日 %+.0f%%）" % (I["ret10"], I["ret5"]))
+    if I["lu_20"] >= 3 and not (I["limit_up"] and I["lu_streak"] >= I["lu_20"]):
+        add(5, "近 20 天漲停 %d 次（股性活潑）" % I["lu_20"])
+    if I["vol_ratio"] >= 2:
+        add(8, "成交量突然放大（約 20 日均量 %.1f 倍）" % I["vol_ratio"])
+    if I["lvl_cross"]:
+        add(8, "站上整數關卡 %s" % fmt(I["lvl_cross_level"]))
+    if I["above_ma20"] and I["above_ma60"]:
+        add(4, "站上月線與季線")
+    if I["back_ma60"]:
+        add(6, "剛站回季線（書：站回季線可買）")
+    # ---- 處置股
+    d = disp.get(code)
+    dinfo = None
+    if d and d.get("end"):
+        end = d["end"]
+        if end >= today:
+            near_high = I["gap_to_high"] <= 10 or I["new_high_120"]
+            days_left = sum(1 for k in range((end - today).days + 1)
+                            if (today + datetime.timedelta(days=k)).weekday() < 5) - 1
+            dinfo = dict(end=end, days_left=days_left, times=d.get("times", 1))
+            if near_high or I["lu_20"] >= 2:
+                pos = "創新高" if I["gap_to_high"] <= 0 else "距一年高點 %.0f%%" % I["gap_to_high"]
+                add(15, "強勢處置股（處置到 %s，%s，近20天漲停 %d 次）" % (end.strftime("%m/%d"), pos, I["lu_20"]))
+                if d.get("times", 1) >= 2:
+                    add(5, "連續處置（飆股中的飆股）")
+            else:
+                W.append("處置中但不在高檔（距高點 %.0f%%），強度不足" % I["gap_to_high"])
+            if days_left == 0:
+                add(10, "今天是處置最後一天：明天出關（易漲難跌）")
+            elif days_left == 1:
+                add(6, "明天是處置最後一天，後天出關")
+    # ---- 排除條件（避開）
+    if I["limit_down"]:
+        X.append("今天跌停（跌停一定賣、不買跌停）")
+    if I["new_low"]:
+        X.append("破一年新低（破底不買、不抄底）")
+    if I["below_ma240"] and not I["new_high_60"]:
+        X.append("在年線之下（跌破年線不買）")
+    if I["falling"]:
+        X.append("跌不停（近5日 %+.0f%%）" % I["ret5"])
+    if I["ld_streak"] >= 2:
+        X.append("連續跌停")
+    # ---- 警示（不買但可觀察）
+    if I["left_mountain"]:
+        W.append("左邊有山：一年內前高 %s 在上方，上檔有套牢壓力（硬要買只掛接近跌停或前波低點）" % fmt(I["left_peak"]))
+        sc -= 15
+    elif not I["new_high_250"] and 0 < I["gap_to_high"] <= 3:
+        W.append("距前高 %s 只差 %.1f%%：差一點不買，確認突破前高才進" % (fmt(I["high_250"]), I["gap_to_high"]))
+        sc -= 8
+    if I["just_under_lvl"] and not I["lvl_cross"]:
+        W.append("接近整數關卡 %s（壓力），不追、宜低掛；要站上 %s 以上才算突破" % (fmt(I["lvl_above"]), fmt(I["lvl_above"] + tick(I["lvl_above"]))))
+        sc -= 6
+    if I["lu_opened"]:
+        W.append("連續漲停後今天打開：持有者要拔檔")
+        sc -= 10
+    if I["limit_up"] and not I["new_high_250"]:
+        W.append("漲停但沒破新高，上檔有壓力，宜低掛不追")
+    if I["pct"] >= 9 and I["drop_from_high60"] > 0 and I["h"] > I["c"] * 1.03:
+        W.append("盤中拉高後回落，留上影線")
+    if M.get("state") == "空頭":
+        W.append("大盤偏空：只賣不買，持股降到 1/10")
+        sc -= 10
+    elif M.get("state") == "震盪":
+        sc -= 3
+
+    # ---- 結論
+    if X:
+        verdict = "避開"
+    elif sc >= 45 and not I["left_mountain"]:
+        verdict = "買進候選"
+    elif sc >= 20:
+        verdict = "觀察"
+    else:
+        verdict = "不符合"
+    if M.get("state") == "空頭" and verdict == "買進候選":
+        verdict = "觀察"
+
+    # ---- 買點（明天用：今天收盤 = 明天平盤）
+    flat = c
+    low8 = round_up_tick(flat * 0.92)
+    lu_next = limit_up(flat)
+    buy = []
+    if verdict in ("買進候選", "觀察"):
+        if I["new_ath"] or (I["new_high_250"] and I["limit_up"]):
+            buy.append("強勢破新高：先用 1/3 資金市價買（或漲停價排隊），其餘低掛平盤 %s 附近" % fmt(flat))
+        if I["limit_up"] and not I["new_high_250"]:
+            buy.append("漲停但未破新高：低掛為主，掛平盤下 3%%~8%%（%s ~ %s）" % (fmt(round_up_tick(flat * 0.97)), fmt(low8)))
+        if dinfo and dinfo["days_left"] == 0:
+            buy.append("處置出關前一天：13:25 後最後一盤以漲停價 %s 掛買（小量試做）" % fmt(lu_next))
+        if dinfo and dinfo["days_left"] >= 1:
+            buy.append("處置期間：低掛平盤下 8%% 附近（%s），等出關前一天最後一盤再加" % fmt(low8))
+        if I["just_under_lvl"] and not I["lvl_cross"]:
+            buy.append("等站上整數關卡 %s 以上再買" % fmt(I["lvl_above"] + tick(I["lvl_above"])))
+        if not I["new_high_250"] and 0 < I["gap_to_high"] <= 3:
+            buy.append("等收盤突破前高 %s 再買" % fmt(I["high_250"]))
+        if not buy:
+            buy.append("低掛平盤下最多 8%%（%s ~ %s），愈低愈好；13:20 後下單" % (fmt(flat), fmt(low8)))
+        buy.append("資金：先 3 成；買進就跌要快停損，不攤平")
+    elif verdict == "避開":
+        buy.append("不買。若已持有：%s" % ("跌停一定賣，隔天再低買" if I["limit_down"] else "弱勢股反彈就賣，先殺 1/3 再 1/3"))
+
+    # ---- 停損 / 停利（假設以今天收盤價買進）
+    cost = c
+    stop10 = round_down_tick(cost * 0.90)
+    stop = ["停損：跌破 %s（成本 -10%%）就賣；漲回成本以上可再補回" % fmt(stop10)]
+    if I["new_ath"] or I["new_high_250"]:
+        sup = I["ath"] if I["new_ath"] else I["high_250"]
+        stop.append("突破後舊高 %s 變支撐，收盤跌回其下方而且收不回 → 先賣一半" % fmt(sup))
+    stop.append("跌停一定賣；連續漲停後打開要賣")
+    take = ["+20%% (%s) 起開始停利；+25%% (%s) 拔 1/3、+30%% (%s) 再拔 1/3，剩 1/3 長抱"
+            % (fmt(round_down_tick(cost * 1.2)), fmt(round_down_tick(cost * 1.25)), fmt(round_down_tick(cost * 1.3)))]
+    if I["lvl_above"]:
+        L = I["lvl_above"]
+        take.append("整數關卡 %s 前先賣（約 %s~%s 先拔檔）" % (fmt(L), fmt(round_down_tick(L * 0.95)), fmt(round_down_tick(L * 0.98))))
+    take.append("漲上去後從最高點回落 11% 賣 8 成（破新高股）")
+    take.append("活潑股未漲停時可掛漲 9%% (%s) 先賣，再低 15%% 買回" % fmt(round_down_tick(flat * 1.09)))
+
+    return dict(code=code, name=name, score=sc, verdict=verdict, reasons=R, warns=W, excl=X,
+                buy=buy, stop=stop, take=take, I=I, disp=dinfo)
+
+# ---------------------------------------------------------------- 報告
+CSS = """
+body{font-family:"Microsoft JhengHei","PingFang TC",sans-serif;margin:0;background:#f6f7f9;color:#1d2330}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+h1{font-size:24px;margin:4px 0}h2{font-size:19px;margin:26px 0 10px;border-left:5px solid #c0392b;padding-left:8px}
+.sub{color:#667;font-size:13px}
+.card{background:#fff;border-radius:10px;padding:14px 16px;margin:10px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.mk{display:flex;gap:18px;flex-wrap:wrap}.mk div{min-width:150px}
+.big{font-size:22px;font-weight:700}
+.up{color:#d0021b}.dn{color:#0a8f3c}
+table{width:100%;display:block;overflow-x:auto;border-collapse:collapse;background:#fff;font-size:14px}
+th,td{padding:7px 8px;border-bottom:1px solid #eceef2;text-align:left;vertical-align:top}
+th{background:#fafbfc;font-weight:600;position:sticky;top:0}
+.tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:12px;margin:1px 2px;background:#eef1f5}
+.t-buy{background:#fde2e2;color:#a8071a;font-weight:700}.t-watch{background:#fff3cd;color:#8a6100}
+.t-avoid{background:#e2f3e8;color:#0a6b2f}.t-no{background:#eef1f5;color:#556}
+.state-多頭{color:#d0021b}.state-空頭{color:#0a8f3c}.state-震盪{color:#b8860b}
+details{margin:4px 0}summary{cursor:pointer;color:#2457c5}
+ul{margin:4px 0 4px 18px;padding:0}li{margin:2px 0}
+.warn{color:#9a5b00}.ex{color:#0a6b2f}
+input{font-size:16px;padding:6px 8px;width:140px}button{font-size:15px;padding:6px 12px}
+.small{font-size:12px;color:#778}
+"""
+
+def vtag(v):
+    cls = {"買進候選": "t-buy", "觀察": "t-watch", "避開": "t-avoid"}.get(v, "t-no")
+    return '<span class="tag %s">%s</span>' % (cls, v)
+
+def pct_html(p):
+    if p is None: return "-"
+    cls = "up" if p > 0 else ("dn" if p < 0 else "")
+    return '<span class="%s">%+.2f%%</span>' % (cls, p)
+
+def detail_html(e):
+    I = e["I"]; h = html.escape
+    out = []
+    out.append("<b>加分理由</b><ul>" + "".join("<li>+%d %s</li>" % (p, h(t)) for p, t in e["reasons"]) + "</ul>" if e["reasons"] else "")
+    if e["excl"]:
+        out.append('<b class="ex">排除（避開）</b><ul>' + "".join('<li class="ex">%s</li>' % h(t) for t in e["excl"]) + "</ul>")
+    if e["warns"]:
+        out.append('<b class="warn">注意</b><ul>' + "".join('<li class="warn">%s</li>' % h(t) for t in e["warns"]) + "</ul>")
+    out.append("<b>買點（明天）</b><ul>" + "".join("<li>%s</li>" % h(t) for t in e["buy"]) + "</ul>")
+    if e["verdict"] in ("買進候選", "觀察"):
+        out.append("<b>停損</b><ul>" + "".join("<li>%s</li>" % h(t) for t in e["stop"]) + "</ul>")
+        out.append("<b>停利／賣出</b><ul>" + "".join("<li>%s</li>" % h(t) for t in e["take"]) + "</ul>")
+    out.append('<div class="small">收 %s｜月線 %s｜季線 %s｜年線 %s｜一年高 %s｜歷史高 %s｜量比 %.1f 倍｜資料日 %s</div>' % (
+        fmt(I["c"]), fmt(I["ma20"]), fmt(I["ma60"]), fmt(I["ma240"]), fmt(I["high_250"]), fmt(I["ath"]), I["vol_ratio"], I["date"]))
+    return "".join(out)
+
+def render(title, M, evals, extra_note="", mode="daily"):
+    h = html.escape
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    P = ['<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>%s</title><style>%s</style></head><body><div class="wrap">' % (h(title), CSS)]
+    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜蘇松平選股模型 %s｜僅供參考，不是投資建議</div>" % (h(title), now, VERSION))
+    if M:
+        st = M.get("state", "-")
+        P.append("<h2>大盤判斷</h2><div class='card'><div class='mk'>")
+        P.append("<div>行情<br><span class='big state-%s'>%s</span></div>" % (st, st))
+        if M.get("taiex"):
+            P.append("<div>加權指數<br><span class='big'>%s</span> %s<br><span class='small'>月線 %s／季線 %s</span></div>" % (
+                fmt(M["taiex"]), pct_html(M["taiex_pct"]), fmt(M["taiex_ma20"]), fmt(M["taiex_ma60"])))
+        if M.get("w_avg") is not None:
+            P.append("<div>4 大權值股平均<br><span class='big'>%s</span><br><span class='small'>%s</span></div>" % (
+                pct_html(M["w_avg"]), "、".join("%s %s" % (n, pct_html(p)) for _, n, _, p in M["weights"])))
+        P.append("<div>漲停／跌停家數<br><span class='big'><span class='up'>%d</span> / <span class='dn'>%d</span></span></div>" % (M["n_lu"], M["n_ld"]))
+        P.append("</div><p><b>建議：</b>%s</p>" % h(M["advice"]))
+        for n in M["notes"]:
+            P.append("<p class='warn'>⚠ %s</p>" % h(n))
+        P.append("</div>")
+    if extra_note:
+        P.append("<div class='card'>%s</div>" % extra_note)
+    groups = [("買進候選", "買進候選（符合書中強勢條件）"), ("觀察", "觀察名單（有條件但還差一點）"), ("避開", "避開（符合書中不買條件）"), ("不符合", "不符合")]
+    for key, label in groups:
+        g = [e for e in evals if e["verdict"] == key]
+        if not g or (mode == "daily" and key == "不符合"):
+            continue
+        g.sort(key=lambda e: -e["score"])
+        P.append("<h2>%s（%d 檔）</h2>" % (label, len(g)))
+        P.append("<table><tr><th>代號</th><th>名稱</th><th>收盤</th><th>漲跌</th><th>分數</th><th>重點</th><th>明天買點／停損</th></tr>")
+        for e in g:
+            I = e["I"]
+            tags = [t for _, t in e["reasons"]][:4]
+            key_txt = "".join("<span class='tag'>%s</span>" % h(t.split("（")[0]) for t in tags)
+            if e["excl"]: key_txt += "".join("<span class='tag t-avoid'>%s</span>" % h(t.split("（")[0]) for t in e["excl"])
+            if e["warns"]: key_txt += "".join("<span class='tag t-watch'>%s</span>" % h(t.split("：")[0].split("（")[0]) for t in e["warns"][:2])
+            first_buy = h(e["buy"][0]) if e["buy"] else ""
+            P.append("<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s<details><summary>完整判斷</summary>%s</details></td><td>%s<br><span class='small'>%s</span></td></tr>" % (
+                h(e["code"]), h(e["name"]), fmt(I["c"]), pct_html(I["pct"]), e["score"], key_txt, detail_html(e), first_buy,
+                h(e["stop"][0]) if e["verdict"] != "避開" else ""))
+        P.append("</table>")
+    P.append(RULES_HTML)
+    P.append("<h2>執行紀錄</h2><div class='card small'>%s</div>" % "<br>".join(h(x) for x in LOG[-40:]))
+    P.append("</div></body></html>")
+    return "".join(P)
+
+RULES_HTML = """
+<h2>模型怎麼選股（書中規則對照）</h2><div class='card'>
+<b>第一步 看大盤</b>：用 4 大權值股（台積電、聯發科、鴻海、廣達）平均漲跌當大盤基準，加上加權指數是否在月線、季線之上、漲停跌停家數，分成多頭／震盪／空頭。空頭只賣不買、持股降到 1/10；震盪買一檔賣一檔。<br>
+<b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
+<b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（連續處置 +5、明天出關 +10）；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
+<b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10。<br>
+<b>結論</b>：分數 ≥45 且沒有排除條件 → 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
+<b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
+<b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
+<b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、同族群／雙胞胎比價（需要產業分類，v2 再加）、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
+<b>我自己推定的數字</b>（書沒寫明確門檻）：「漲不停」= 近10日漲 ≥20% 且在 5 日線上，或近 5 日至少 4 天收紅且累漲 ≥10%；「左邊有山」= 半年到一年內有高於現價 2% 以上的前高；「差一點」= 距前高 3% 內；爆量 = 20 日均量 2 倍；分數門檻 45/20。
+</div>
+"""
+
+# ---------------------------------------------------------------- 主流程
+def is_stock(code):
+    return bool(re.match(r"^[1-9]\d{3}$", code))
+
+def analyze(code, snap, disp, M, today):
+    s = snap.get(code)
+    bars, ath, mk = fetch_history(code, s["mkt"] if s else None)
+    bars = merge_today(bars, s)
+    I = indicators(bars, ath)
+    name = (s or {}).get("name") or (disp.get(code) or {}).get("name") or code
+    return evaluate(code, name, I, disp, M, I["date"])
+
+def save_and_open(name, content):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    path = os.path.join(OUT_DIR, name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    try:
+        webbrowser.open("file:///" + path.replace("\\", "/"))
+    except Exception:
+        pass
+    log("報告已存：%s" % path)
+    return path
+
+def run_daily(max_n=220):
+    log("== 蘇松平選股模型 %s：產生今日清單 ==" % VERSION)
+    snap, sdate = fetch_snapshot()
+    if not snap:
+        log("❌ 抓不到當日行情，請確認網路後再試。")
+        save_and_open("錯誤.html", render("執行失敗", None, []))
+        return
+    disp = fetch_disposal()
+    M = market_state(snap)
+    log("大盤：%s（4大權值股平均 %s%%）" % (M["state"], "%.2f" % M["w_avg"] if M["w_avg"] is not None else "-"))
+    # 初選
+    pool = []
+    for code, s in snap.items():
+        if not is_stock(code) or (s["c"] or 0) < 5:
+            continue
+        if (s["v"] or 0) < 300000:  # 少於 300 張
+            continue
+        if s.get("pct") is None:
+            continue
+        pool.append(s)
+    pool_set = set()
+    for s in pool:
+        if s["pct"] >= 5:
+            pool_set.add(s["code"])
+    for s in sorted(pool, key=lambda s: -s["val"])[:60]:
+        pool_set.add(s["code"])
+    for code in disp:
+        if code in snap and is_stock(code):
+            pool_set.add(code)
+    codes = sorted(pool_set, key=lambda c: -(snap[c]["pct"] or 0))[:max_n]
+    log("初選 %d 檔，開始逐檔抓歷史 K 線（約 %d 秒）..." % (len(codes), int(len(codes) * 0.8)))
+    evals = []
+    for i, code in enumerate(codes, 1):
+        try:
+            evals.append(analyze(code, snap, disp, M, sdate))
+        except Exception as e:
+            log("  略過 %s：%s" % (code, str(e)[:80]))
+        if i % 20 == 0:
+            log("  進度 %d/%d" % (i, len(codes)))
+        time.sleep(0.25)
+    d = (sdate or datetime.date.today()).isoformat()
+    nb = sum(1 for e in evals if e["verdict"] == "買進候選")
+    nw = sum(1 for e in evals if e["verdict"] == "觀察")
+    log("完成：買進候選 %d 檔、觀察 %d 檔" % (nb, nw))
+    content = render("蘇松平選股 每日清單 %s" % d, M, evals)
+    save_and_open("每日清單_%s.html" % d, content)
+    # 也存一份 JSON 方便之後比對
+    try:
+        js = [dict(code=e["code"], name=e["name"], verdict=e["verdict"], score=e["score"], close=e["I"]["c"],
+                   pct=round(e["I"]["pct"], 2), reasons=[t for _, t in e["reasons"]], warns=e["warns"], excl=e["excl"],
+                   buy=e["buy"], stop=e["stop"], take=e["take"]) for e in evals]
+        with open(os.path.join(OUT_DIR, "每日清單_%s.json" % d), "w", encoding="utf-8") as f:
+            json.dump(dict(date=d, market={k: v for k, v in M.items() if k in ("state", "advice", "w_avg", "n_lu", "n_ld", "notes")},
+                           stocks=js), f, ensure_ascii=False, indent=1, default=str)
+    except Exception:
+        pass
+
+def run_query(codes):
+    log("== 蘇松平選股模型 %s：查詢 %s ==" % (VERSION, " ".join(codes)))
+    snap, sdate = fetch_snapshot()
+    disp = fetch_disposal()
+    M = market_state(snap) if snap else {"state": "-", "advice": "大盤資料抓取失敗", "notes": [], "weights": [], "w_avg": None, "n_lu": 0, "n_ld": 0}
+    evals = []
+    for code in codes:
+        code = code.strip().upper().replace(".TW", "").replace(".TWO", "")
+        if not code:
+            continue
+        try:
+            e = analyze(code, snap, disp, M, sdate)
+            evals.append(e)
+            log("")
+            log("【%s %s】收 %s（%+.2f%%） → %s（%d 分）" % (e["code"], e["name"], fmt(e["I"]["c"]), e["I"]["pct"], e["verdict"], e["score"]))
+            for p, t in e["reasons"]: log("  +%d %s" % (p, t))
+            for t in e["excl"]: log("  ✗ %s" % t)
+            for t in e["warns"]: log("  ! %s" % t)
+            for t in e["buy"]: log("  買：%s" % t)
+            if e["verdict"] != "避開":
+                for t in e["stop"][:1]: log("  停損：%s" % t)
+        except Exception as ex:
+            log("查不到 %s：%s" % (code, ex))
+    if evals:
+        save_and_open("查詢_%s_%s.html" % ("_".join(e["code"] for e in evals[:5]), datetime.datetime.now().strftime("%m%d_%H%M")),
+                      render("個股查詢：%s" % "、".join("%s %s" % (e["code"], e["name"]) for e in evals), M, evals, mode="query"))
+
+
+# ---------------------------------------------------------------- 網站版（GitHub Actions 每天跑，手機看）
+def eval_to_dict(e):
+    I = e["I"]
+    return dict(code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2),
+                r=["+%d %s" % (p, t) for p, t in e["reasons"]], w=e["warns"], x=e["excl"],
+                b=e["buy"], st=e["stop"], tk=e["take"],
+                m="收 %s｜月線 %s｜季線 %s｜年線 %s｜一年高 %s｜歷史高 %s｜量比 %.1f 倍｜資料日 %s" % (
+                    fmt(I["c"]), fmt(I["ma20"]), fmt(I["ma60"]), fmt(I["ma240"]), fmt(I["high_250"]), fmt(I["ath"]), I["vol_ratio"], I["date"]))
+
+SEARCH_HTML = """
+<h2>查詢個股（全市場）</h2><div class='card'>
+<input id='q' inputmode='numeric' placeholder='輸入代號或名稱'> <button id='go'>查詢</button>
+<div id='res' style='margin-top:10px'>載入全市場資料中…</div></div>
+<script>
+{
+let DATA=null;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ul=(t,a,cls)=>a&&a.length?'<b class="'+(cls||'')+'">'+t+'</b><ul>'+a.map(x=>'<li class="'+(cls||'')+'">'+esc(x)+'</li>').join('')+'</ul>':'';
+const vc={'買進候選':'t-buy','觀察':'t-watch','避開':'t-avoid'};
+function show(){
+  const q=document.getElementById('q').value.trim(); const box=document.getElementById('res');
+  if(!DATA){box.textContent='資料還在載入，請稍等';return}
+  if(!q){box.textContent='';return}
+  const hits=DATA.stocks.filter(d=>d.code===q||d.name.includes(q)).slice(0,5);
+  if(!hits.length){box.textContent='找不到 '+q+'（可能今天成交太少或不是普通股）';return}
+  box.innerHTML=hits.map(d=>'<div class="card"><b style="font-size:18px">'+esc(d.code)+' '+esc(d.name)+'</b> 收 '+esc(d.c)+
+   ' <span class="'+(d.p>0?'up':d.p<0?'dn':'')+'">'+(d.p>0?'+':'')+esc(d.p)+'%</span> <span class="tag '+(vc[d.v]||'t-no')+'">'+esc(d.v)+'</span> '+esc(d.s)+' 分'+
+   ul('加分理由',d.r)+ul('排除（避開）',d.x,'ex')+ul('注意',d.w,'warn')+ul('買點（明天）',d.b)+
+   (d.v==='避開'?'':ul('停損',d.st)+ul('停利／賣出',d.tk))+'<div class="small">'+esc(d.m)+'</div></div>').join('');
+}
+document.getElementById('go').addEventListener('click',show);
+document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')show()});
+fetch('data.json').then(r=>r.json()).then(j=>{DATA=j;document.getElementById('res').textContent='已載入 '+j.stocks.length+' 檔（資料日 '+j.date+'）';}).catch(()=>{document.getElementById('res').textContent='全市場資料載入失敗'});
+}
+</script>
+"""
+
+def run_site(outdir, workers=4):
+    from concurrent.futures import ThreadPoolExecutor
+    log("== 網站版：計算全市場 ==")
+    snap, sdate = fetch_snapshot()
+    if not snap:
+        raise SystemExit("抓不到當日行情")
+    disp = fetch_disposal()
+    M = market_state(snap)
+    codes = [c for c, s in snap.items() if is_stock(c) and (s["v"] or 0) >= 50000 and (s["c"] or 0) > 0]
+    log("全市場 %d 檔" % len(codes))
+    def job(code):
+        try:
+            return analyze(code, snap, disp, M, sdate)
+        except Exception as e:
+            return None
+    evals = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for i, e in enumerate(ex.map(job, codes), 1):
+            if e: evals.append(e)
+            if i % 200 == 0: log("  進度 %d/%d" % (i, len(codes)))
+    d = (sdate or datetime.date.today()).isoformat()
+    log("完成 %d 檔：買進候選 %d、觀察 %d" % (len(evals), sum(e["verdict"] == "買進候選" for e in evals), sum(e["verdict"] == "觀察" for e in evals)))
+    os.makedirs(outdir, exist_ok=True)
+    # 每日清單只放初選條件內的股票（漲5%以上、成交值前60、處置股），和電腦版一致
+    top_val = set(c for c in sorted(codes, key=lambda c: -snap[c]["val"])[:60])
+    daily = [e for e in evals if (e["I"]["pct"] >= 5 or e["code"] in top_val or e["code"] in disp) and snap[e["code"]]["v"] >= 300000]
+    page = render("蘇松平選股 每日清單 %s" % d, M, daily)
+    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">')
+    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + "<h2>模型怎麼選股", 1)
+    with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
+        f.write(page)
+    with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
+        json.dump(dict(date=d, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
+    log("網站已輸出到 %s" % outdir)
+
+def main():
+    global OUT_DIR
+    args = [a for a in sys.argv[1:] if a.strip()]
+    try:
+        if args and args[0] == "--site":
+            run_site(args[1] if len(args) > 1 else "site")
+            return
+        if args and args[0] == "--ask":
+            try:
+                s = input("請輸入股票代號（可多個，用空白隔開），例如 2330 3231：").strip()
+            except EOFError:
+                s = ""
+            args = s.replace(",", " ").split()
+            if not args:
+                return
+            run_query(args)
+        elif args:
+            run_query(args)
+        else:
+            run_daily()
+    except Exception:
+        log("❌ 程式錯誤：\n" + traceback.format_exc())
+        os.makedirs(OUT_DIR, exist_ok=True)
+        with open(os.path.join(OUT_DIR, "錯誤紀錄.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(LOG))
+    finally:
+        try:
+            os.makedirs(OUT_DIR, exist_ok=True)
+            with open(os.path.join(OUT_DIR, "最近一次執行紀錄.txt"), "w", encoding="utf-8") as f:
+                f.write("\n".join(LOG))
+        except Exception:
+            pass
+
+if __name__ == "__main__":
+    main()

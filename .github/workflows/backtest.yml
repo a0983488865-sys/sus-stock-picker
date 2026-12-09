@@ -5,6 +5,9 @@ on:
       days:
         description: "回測天數"
         default: "60"
+      extra:
+        description: "處置股/外資研究（1=做，較慢）"
+        default: "0"
 permissions:
   contents: read
 jobs:
@@ -21,5 +24,6 @@ jobs:
         env:
           TZ: Asia/Taipei
           SUS_DUMP: "1"
-          SUS_EXTRA: "1"
+          SUS_EXTRA: ${{ github.event.inputs.extra }}
+          SUS_SWING: "1"
         run: python sus_model.py --backtest ${{ github.event.inputs.days }}

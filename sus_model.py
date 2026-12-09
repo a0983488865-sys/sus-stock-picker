@@ -1518,6 +1518,64 @@ def research_extra(data, alld, test_days):
             print("FX,%s,%s,%.1f,%.4f,%.2f,%d,%.4f,%.4f,%.4f,%.4f" % (d, code, ratio, v / max(b0["v"], 1), (b0["c"] / pb["c"] - 1) * 100, is_limit_up(pb["c"], b0),
                   n1["o"] / b0["c"], n1["h"] / b0["c"], n1["l"] / b0["c"], n1["c"] / b0["c"]), flush=True)
 
+def research_swing(data, alld, test_days, states, cands):
+    """波段策略研究。進場=訊號隔天開盤，出場=出場訊號隔天開盤（或到期），扣成本 COST。輸出 SW 列。"""
+    import numpy as np
+    tset = set(test_days)
+    def trade(name, code, bars, i, exit_fn, maxhold):
+        # i=訊號日；i+1 開盤買
+        if i + 2 >= len(bars): return
+        e = i + 1; px = bars[e]["o"]; peak = bars[e]["c"]
+        j = e
+        while j < len(bars) - 1 and j - e < maxhold:
+            peak = max(peak, bars[j]["c"])
+            if exit_fn(j, px, peak): break
+            j += 1
+        xo = bars[j + 1]["o"] if j + 1 < len(bars) else bars[j]["c"]
+        done = 1 if j + 1 < len(bars) else 0
+        r = (xo / px - 1 - COST) * 100
+        print("SW,%s,%s,%s,%s,%.2f,%d,%d" % (name, bars[i]["d"], code, states.get(bars[i]["d"], "?"), r, j + 1 - e, done), flush=True)
+    for code, (name, bars, mb) in data.items():
+        n = len(bars)
+        if n < 130: continue
+        c = np.array([b["c"] for b in bars]); h = np.array([b["h"] for b in bars]); v = np.array([b["v"] for b in bars], float)
+        def ma(a, k):
+            out = np.full(len(a), np.nan); cs = np.cumsum(np.insert(a, 0, 0)); out[k - 1:] = (cs[k:] - cs[:-k]) / k; return out
+        m20, m60 = ma(c, 20), ma(c, 60); va = ma(v, 20)
+        last_exit = {"T": -1, "B": -1, "K": -1}
+        for i in range(61, n - 2):
+            d = bars[i]["d"]
+            if d not in tset: continue
+            if v[i] < 300000: continue
+            vr = v[i] / va[i - 1] if va[i - 1] else 0
+            # S1 趨勢跟隨：站上季線（昨天在季線下）、月線在季線上且上彎、量增
+            if i > last_exit["T"] and c[i] > m60[i] and c[i - 1] <= m60[i - 1] and m20[i] > m60[i] and m20[i] > m20[i - 5] and vr >= 1.5:
+                trade("趨勢跟隨", code, bars, i, lambda j, px, pk: c[j] < m20[j], 60); last_exit["T"] = i + 5
+            # S2 箱型突破：前 60 天箱體高低差 ≤25%，收盤突破箱頂、量增
+            bh = h[i - 60:i].max(); bl = np.array([b["l"] for b in bars[i - 60:i]]).min()
+            if i > last_exit["B"] and bh / bl - 1 <= 0.25 and c[i] > bh and c[i - 1] <= bh and vr >= 1.5:
+                trade("箱型突破", code, bars, i, lambda j, px, pk, bh=bh: c[j] < bh * 0.95 or c[j] < pk * 0.89, 60); last_exit["B"] = i + 5
+        # S4 強勢股抱牢：短線買進候選隔天開盤買，用書中出場（成本-10% 停損、高點回落 11%），最多 40 天
+        for (cd, i) in cands.get(code, []):
+            trade("強勢股抱牢", code, bars, i, lambda j, px, pk: c[j] < px * 0.9 or c[j] < pk * 0.89, 40)
+    # S3 動能輪動：每 20 個交易日，挑 60 日漲幅最大且在季線上的 10 檔，持有 20 天
+    idx = {cd: {b["d"]: k for k, b in enumerate(v[1])} for cd, v in data.items()}
+    for t in range(0, len(test_days) - 21, 20):
+        d0 = test_days[t]; d1 = test_days[t + 20] if t + 20 < len(test_days) else test_days[-1]
+        sc = []
+        for cd, (name, bars, mb) in data.items():
+            i = idx[cd].get(d0)
+            if i is None or i < 61 or bars[i]["v"] < 500000: continue
+            cl = [b["c"] for b in bars[i - 59:i + 1]]
+            if bars[i]["c"] < sum(cl) / 60: continue
+            sc.append((bars[i]["c"] / bars[i - 60]["c"] - 1, cd, i))
+        sc.sort(reverse=True)
+        for _, cd, i in sc[:10]:
+            bars = data[cd][1]; j1 = idx[cd].get(d1)
+            if j1 is None or i + 1 >= len(bars): continue
+            px = bars[i + 1]["o"]; xo = bars[j1 + 1]["o"] if j1 + 1 < len(bars) else bars[j1]["c"]
+            print("SW,動能輪動,%s,%s,%s,%.2f,%d,1" % (d0, cd, states.get(d0, "?"), (xo / px - 1 - COST) * 100, j1 - i), flush=True)
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     log("== 回測最近 %d 個交易日 ==" % days)
@@ -1557,6 +1615,7 @@ def run_backtest(days=60, workers=4, outdir=None):
     idx = {c: {b["d"]: i for i, b in enumerate(v[1])} for c, v in data.items()}
     stats = {}
     rows = []
+    states = {}; cands = {}
     for d in test_days:
         # 當天全市場
         day = []
@@ -1574,6 +1633,7 @@ def run_backtest(days=60, workers=4, outdir=None):
         state = classify_market(sum(w) / len(w) if w else None, txc[ti] if ti is not None else None,
                                 ma(txc[:ti + 1], 20) if ti is not None else None, ma(txc[:ti + 1], 60) if ti is not None else None, lu, ld)
         M = {"state": state}
+        states[d] = state
         topv = set(x[0] for x in sorted(day, key=lambda x: -x[6])[:60])
         # 族群強度
         ist = {}
@@ -1619,9 +1679,12 @@ def run_backtest(days=60, workers=4, outdir=None):
                     b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]) + ",%.4f,%.4f,%.4f,%s" % (n2["o"] / b_["c"], n2["h"] / b_["c"], n2["l"] / b_["c"], "1" if i + 2 < len(bars) else "0")
                       + ",%s,%d,%d,%.2f" % (INDM.get(c, "NA"), ist.get(INDM.get(c), [0])[0], ist.get(INDM.get(c), [0, 0])[1], (ist[INDM[c]][2] / ist[INDM[c]][0]) if INDM.get(c) in ist else 0), flush=True)
             if e["verdict"] == "買進候選":
+                cands.setdefault(c, []).append((c, i))
                 rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))
     if os.environ.get("SUS_EXTRA") == "1":
         research_extra(data, alld, test_days)
+    if os.environ.get("SUS_SWING") == "1":
+        research_swing(data, alld, test_days, states, cands)
     log("")
     log("回測期間 %s ~ %s（%d 天），隔天＝下一個交易日" % (test_days[0], test_days[-1], len(test_days)))
     log("分類 | 檔次 | 隔天收紅 | 隔天盤中曾漲6% | 隔天收漲6%以上 | 隔天漲停 | 隔天跌停 | 隔天平均 | 5天平均")

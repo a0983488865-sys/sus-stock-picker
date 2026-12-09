@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "報告")
 CACHE_DIR = os.path.join(HERE, "暫存資料")
 LOG = []
+DUMP = os.environ.get("SUS_DUMP") == "1"
 
 def log(msg):
     LOG.append(msg)
@@ -1016,6 +1017,15 @@ def run_backtest(days=60, workers=4, outdir=None):
             st = stats.setdefault(e["verdict"], dict(n=0, up=0, h6=0, c6=0, lu=0, r1=0.0, r5=0.0, ld=0))
             st["n"] += 1; st["up"] += r1 > 0; st["h6"] += h1 >= 6; st["c6"] += r1 >= 6; st["lu"] += lu1
             st["ld"] += is_limit_down(bars[i]["c"], nb); st["r1"] += r1; st["r5"] += r5
+            if DUMP:
+                n2 = bars[min(i + 2, len(bars) - 1)]
+                body = b_ = bars[i]
+                rng = max(b_["h"] - b_["l"], 1e-9)
+                print("ROW,%s,%s,%s,%d,%.2f,%.2f,%.3f,%d,%d,%d,%d,%d,%.1f,%.1f,%.2f,%d,%s,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.2f,%d,%d,%d" % (
+                    d, c, e["verdict"], e["score"], I["pct"], I["vol_ratio"], (b_["h"] - b_["c"]) / rng, I["lu_streak"], I["limit_up"], I["touched_lu"],
+                    I["new_ath"], I["new_high_250"], I["ret5"], I["ret10"], (b_["c"] / I["ma20"] - 1) * 100 if I["ma20"] else 0, I["lu_20"], state,
+                    nb["o"] / b_["c"], nb["h"] / b_["c"], nb["l"] / b_["c"], nb["c"] / b_["c"], n2["c"] / b_["c"], is_limit_down(b_["c"], nb),
+                    b_["c"], I["left_mountain"], bool(I["just_under_lvl"]), I["lu_opened"]), flush=True)
             if e["verdict"] == "買進候選":
                 rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))
     log("")

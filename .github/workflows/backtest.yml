@@ -19,4 +19,5 @@ jobs:
       - name: 回測
         env:
           TZ: Asia/Taipei
+          SUS_DUMP: "1"
         run: python sus_model.py --backtest ${{ github.event.inputs.days }}

@@ -914,6 +914,10 @@ def update_paper(evals, sdate):
     today = sdate
     # 同一天重跑：移除今天建立的委託
     led["orders"] = [o for o in led["orders"] if o["d0"] != str(today)]
+    if led.get("mom_last") == str(today):
+        led["mom_last"] = led.get("mom_prev")
+    else:
+        led["mom_prev"] = led.get("mom_last")
     # 尾盤版（A）：今天盤中選出的，以今天收盤價買進
     try:
         intra = http_json(PAGES_URL + "intraday.json", tries=2)
@@ -950,6 +954,14 @@ def update_paper(evals, sdate):
             else:
                 o["st"] = "unfilled"; o["d1"] = str(b1["d"]); continue
             o["st"] = "filled"; o["d1"] = str(b1["d"])
+        if o["st"] == "filled" and o.get("mode") == "C":
+            k1 = next((k for k, b in enumerate(bars) if b["d"] == b1["d"]), None)
+            if k1 is None or k1 + 20 >= len(bars) or bars[k1 + 20]["d"] > today:
+                continue
+            b2 = bars[k1 + 20]
+            o["sell"] = b2["o"]; o["how"] = "持有 20 天換股"; o["d2"] = str(b2["d"]); o["st"] = "closed"
+            o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
+            continue
         if o["st"] == "filled":
             b2 = next_bar(bars, b1["d"])
             if not b2 or b2["d"] > today:
@@ -963,6 +975,27 @@ def update_paper(evals, sdate):
                 o["sell"] = b2["c"]; o["how"] = "收盤賣"
             o["d2"] = str(b2["d"]); o["st"] = "closed"
             o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
+    # C 組：動能輪動（每 20 個交易日換一次：60 日漲幅最大、在季線上、量 ≥500 張的 10 檔，隔天開盤買、持有 20 天）
+    try:
+        ref = BARS.get("2330") or []
+        lastr = led.get("mom_last")
+        n_since = sum(1 for b in ref if lastr and str(b["d"]) > lastr and b["d"] <= today)
+        if (not lastr or n_since >= 20) and ref and ref[-1]["d"] == today:
+            sc = []
+            for code, bars in BARS.items():
+                if len(bars) < 61 or bars[-1]["d"] != today or bars[-1]["v"] < 500000: continue
+                cl = [b["c"] for b in bars[-60:]]
+                if bars[-1]["c"] < sum(cl) / 60: continue
+                sc.append((bars[-1]["c"] / bars[-61]["c"] - 1, code))
+            sc.sort(reverse=True)
+            names = {e["code"]: e["name"] for e in evals}
+            for r_, code in sc[:10]:
+                led["orders"].append(dict(d0=str(today), code=code, name=names.get(code, code), ref=BARS[code][-1]["c"], lim=None,
+                                          sc=round(r_ * 100), st="pending", mode="C"))
+            led["mom_last"] = str(today)
+            log("模擬單C：今天換股，選出 %s" % "、".join(c for _, c in sc[:10]))
+    except Exception as ex:
+        log("⚠ 模擬單C 失敗：%s" % ex)
     for e in evals:
         if e["verdict"] != "買進候選":
             continue
@@ -975,8 +1008,8 @@ def update_paper(evals, sdate):
         return dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
                     tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
-    led["summary"] = summ("B"); led["summaryA"] = summ("A")
-    for k, S in (("尾盤版A", led["summaryA"]), ("收盤後B", led["summary"])):
+    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C")
+    for k, S in (("尾盤版A", led["summaryA"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
     return led
 
@@ -1000,11 +1033,19 @@ def paper_html(led):
             S["n"], S["win"] * 100 / S["n"], pct_html(S["avg"]), pct_html(S["tot"]), S["fill"]))
     else:
         P.append("<p>還沒有結算的模擬單，明天起開始累積。</p>")
+    SC = led.get("summaryC", {})
+    P.append("<p><b>C 波段試跑（動能輪動）</b>：每 20 個交易日換股一次，挑 60 日漲幅最大、站在季線上的 10 檔，隔天開盤買、抱 20 天。回測多頭時每期約 +7.6%、震盪時約 -6.4%，樣本少，試跑觀察用。</p>")
+    if SC.get("n"):
+        P.append("<div class='mk'><div>C 已結算<br><span class='big'>%d 筆</span></div><div>C 勝率<br><span class='big'>%.0f%%</span></div><div>C 平均每筆<br><span class='big'>%s</span></div></div>" % (
+            SC["n"], SC["win"] * 100 / SC["n"], pct_html(SC["avg"])))
+    else:
+        P.append("<p class='small'>C 還沒有結算（每輪要 20 個交易日）。</p>")
     pend = [o for o in led["orders"] if o["st"] in ("pending", "filled")]
     if pend:
         P.append("<b>進行中</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>狀態</th><th>掛價/買價</th></tr>")
-        for o in pend[-30:]:
-            st = ("A " if o.get("mode") == "A" else "B ") + ("等明天買進" if o["st"] == "pending" else "已買進，明天賣")
+        for o in pend[-40:]:
+            md = o.get("mode", "B")
+            st = md + " " + ("等明天買進" if o["st"] == "pending" else ("已買進，抱滿 20 天賣" if md == "C" else "已買進，明天賣"))
             px = fmt(o.get("buy")) if o["st"] == "filled" else ("開盤市價" if o.get("lim") is None else fmt(o["lim"]))
             P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"]), st, px))
         P.append("</table>")
@@ -1016,7 +1057,7 @@ def paper_html(led):
                 P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td colspan=3>沒跌到掛價，未成交</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"])))
             else:
                 P.append("<tr><td>%s %s</td><td>%s</td><td>%s</td><td>%s</td><td>%s（%s）</td><td>%s</td></tr>" % (
-                    "A" if o.get("mode") == "A" else "B", h(o["d0"]), h(o["code"]), h(o["name"]), fmt(o["buy"]), fmt(o["sell"]), h(o.get("how", "")), pct_html(o["ret"])))
+                    h(o.get("mode", "B")), h(o["d0"]), h(o["code"]), h(o["name"]), fmt(o["buy"]), fmt(o["sell"]), h(o.get("how", "")), pct_html(o["ret"])))
         P.append("</table>")
     P.append("</div>")
     return "".join(P)

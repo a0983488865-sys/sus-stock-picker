@@ -2,6 +2,7 @@ name: 盤中尾盤版
 on:
   schedule:
     - cron: "30 4 * * 1-5"   # 台灣時間 12:30（週一到週五），GitHub 可能延遲數分鐘
+    - cron: "5 5 * * 1-5"    # 台灣時間 13:05 再確認一次
   workflow_dispatch: {}
 permissions:
   contents: read

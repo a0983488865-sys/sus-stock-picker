@@ -1016,6 +1016,8 @@ def eval_to_dict(e):
     return dict(code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2),
                 r=["+%d %s" % (p, t) for p, t in e["reasons"]], w=e["warns"], x=e["excl"],
                 b=e["buy"], st=e["stop"], tk=e["take"],
+                h20=max([b["h"] for b in BARS.get(e["code"], [])[-20:]] or [I["h"]]), ld=bool(I["limit_down"]), luo=bool(I["lu_opened"]),
+                lvl=I["lvl_above"], ma20=round(I["ma20"], 2) if I["ma20"] else None,
                 m="收 %s｜月線 %s｜季線 %s｜年線 %s｜一年高 %s｜歷史高 %s｜量比 %.1f 倍｜資料日 %s" % (
                     fmt(I["c"]), fmt(I["ma20"]), fmt(I["ma60"]), fmt(I["ma240"]), fmt(I["high_250"]), fmt(I["ath"]), I["vol_ratio"], I["date"]))
 
@@ -1043,6 +1045,75 @@ function show(){
 document.getElementById('go').addEventListener('click',show);
 document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')show()});
 fetch('data.json').then(r=>r.json()).then(j=>{DATA=j;document.getElementById('res').textContent='已載入 '+j.stocks.length+' 檔（資料日 '+j.date+'）';}).catch(()=>{document.getElementById('res').textContent='全市場資料載入失敗'});
+}
+</script>
+"""
+
+HOLD_HTML = """
+<h2>我的持股（只存在這台手機／電腦，不會上傳）</h2><div class='card'>
+<div style='display:flex;gap:6px;flex-wrap:wrap;align-items:end'>
+<label>代號<br><input id='hc' inputmode='numeric' style='width:90px'></label>
+<label>買進價<br><input id='hp' inputmode='decimal' style='width:90px'></label>
+<label>股數<br><input id='hq' inputmode='numeric' style='width:90px' placeholder='1000=1張'></label>
+<button id='hadd'>加入</button></div>
+<div id='hlist' style='margin-top:10px'></div>
+<details><summary>換手機／備份：匯出或匯入持股</summary>
+<textarea id='hio' rows='3' style='width:100%;font-size:14px'></textarea>
+<button id='hexp'>匯出到上面框框</button> <button id='himp'>從框框匯入</button></details>
+<p class='small'>依書中規則提示：成本 -10% 停損、跌停必賣、連續漲停打開要拔檔、從近期高點回落 11% 賣 8 成、+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）、接近整數關卡先賣；帳戶整體賺錢才加碼，賠錢時買一檔就要先賣一檔（賣最弱的）。價格是最近一次收盤。</p>
+</div>
+<script>
+{
+const KEY='sus_holdings_v1';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let H=[]; try{H=JSON.parse(localStorage.getItem(KEY)||'[]')||[]}catch(e){H=[]}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(H))}catch(e){}};
+let D=null, MAP={};
+function advise(h,d){
+  const out=[]; const p=d.c, r=(p/h.p-1)*100;
+  if(d.ld) out.push(['sell','今天跌停：跌停一定賣，隔天再低買']);
+  if(r<=-10) out.push(['sell','跌破成本 -10%：停損賣出（漲回成本以上可再補回）']);
+  if(d.luo) out.push(['sell','連續漲停後打開：要拔檔']);
+  if(r>0 && d.h20 && p<=d.h20*0.89) out.push(['sell','從近期高點 '+d.h20+' 回落超過 11%：賣 8 成']);
+  if(r>=30) out.push(['take','+30% 以上：再拔 1/3，剩 1/3 長抱']);
+  else if(r>=25) out.push(['take','+25%：先拔 1/3']);
+  else if(r>=20) out.push(['take','+20%：開始分批停利']);
+  if(d.lvl && p>=d.lvl*0.95 && p<d.lvl) out.push(['take','接近整數關卡 '+d.lvl+'：關卡前先賣一部分']);
+  if(d.v==='避開') out.push(['sell','模型判定「避開」：'+(d.x||[]).join('、')+'；弱勢股反彈就賣，先殺 1/3 再 1/3']);
+  if(!out.length) out.push(['hold', r>=0?'續抱：沒有出場訊號':'續抱觀察：還沒到停損點（成本 -10% = '+(h.p*0.9).toFixed(2)+'）']);
+  return out;
+}
+function render(){
+  const box=document.getElementById('hlist');
+  if(!H.length){box.innerHTML='<p class="small">還沒有持股。輸入代號、買進價、股數後按「加入」。</p>';return}
+  if(!D){box.textContent='載入價格中…';return}
+  let tc=0,tv=0; const rows=[];
+  H.forEach((h,i)=>{const d=MAP[h.code]; const q=+h.q||0;
+    if(!d){rows.push({i,h,html:'<tr><td>'+esc(h.code)+'</td><td colspan=4>今天沒有這檔的資料（成交太少或代號錯誤）</td><td><button data-del="'+i+'">刪</button></td></tr>',r:0});return}
+    const r=(d.c/h.p-1)*100; tc+=h.p*q; tv+=d.c*q;
+    const adv=advise(h,d).map(a=>'<div class="'+(a[0]==='sell'?'ex':a[0]==='take'?'warn':'')+'">'+esc(a[1])+'</div>').join('');
+    rows.push({i,h,r,html:'<tr><td><b>'+esc(h.code)+'</b> '+esc(d.name)+'</td><td>'+esc(h.p)+'</td><td>'+esc(d.c)+'</td><td><span class="'+(r>=0?'up':'dn')+'">'+(r>=0?'+':'')+r.toFixed(1)+'%</span></td><td>'+adv+'</td><td><button data-del="'+i+'">刪</button></td></tr>'});
+  });
+  const pnl=tv-tc, pr=tc?pnl/tc*100:0;
+  const valid=rows.filter(x=>MAP[x.h.code]); const weakest=valid.slice().sort((a,b)=>a.r-b.r)[0];
+  let sum='<p><b>整體損益：</b><span class="'+(pnl>=0?'up':'dn')+'">'+(pnl>=0?'+':'')+Math.round(pnl).toLocaleString()+' 元（'+(pr>=0?'+':'')+pr.toFixed(1)+'%）</span>　';
+  sum+= pnl>=0 ? '帳戶有獲利：可以加碼新的強勢股。' : '帳戶虧損：先不要增加持股，要買新股就先賣一檔'+(weakest?'（最弱的是 '+esc(weakest.h.code)+'）':'')+'。';
+  if(D.market&&D.market.state==='空頭') sum+='<br><span class="ex">大盤偏空：只賣不買，持股降到 1/10。</span>';
+  sum+='</p>';
+  box.innerHTML=sum+'<table><tr><th>股票</th><th>買價</th><th>現價</th><th>損益</th><th>建議</th><th></th></tr>'+rows.map(x=>x.html).join('')+'</table>';
+}
+document.getElementById('hadd').addEventListener('click',()=>{
+  const c=document.getElementById('hc').value.trim(), p=parseFloat(document.getElementById('hp').value), q=parseInt(document.getElementById('hq').value||'1000');
+  if(!c||!(p>0)){alertBox('請輸入代號和買進價');return}
+  H.push({code:c,p:p,q:q,t:new Date().toLocaleDateString()}); save(); render();
+  document.getElementById('hc').value='';document.getElementById('hp').value='';document.getElementById('hq').value='';
+});
+function alertBox(t){document.getElementById('hlist').insertAdjacentHTML('afterbegin','<p class="warn">'+esc(t)+'</p>')}
+document.getElementById('hlist').addEventListener('click',e=>{const b=e.target.closest('[data-del]'); if(b){H.splice(+b.dataset.del,1); save(); render();}});
+document.getElementById('hexp').addEventListener('click',()=>{document.getElementById('hio').value=JSON.stringify(H)});
+document.getElementById('himp').addEventListener('click',()=>{try{const x=JSON.parse(document.getElementById('hio').value); if(Array.isArray(x)){H=x;save();render();}}catch(e){alertBox('匯入格式不對')}});
+fetch('data.json').then(r=>r.json()).then(j=>{D=j; j.stocks.forEach(s=>MAP[s.code]=s); render();}).catch(()=>{document.getElementById('hlist').textContent='價格資料載入失敗'});
+render();
 }
 </script>
 """
@@ -1081,6 +1152,21 @@ def run_site(outdir, workers=4):
     page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     keep_pages_files(outdir, ["intraday.html", "intraday.json"])
+    # 處置股公告每日存檔（累積歷史，供日後回測）
+    try:
+        try:
+            dh = http_json(PAGES_URL + "disposal_history.json", tries=2)
+            if not isinstance(dh, dict): dh = {}
+        except Exception:
+            dh = {}
+        for code, x in disp.items():
+            if x.get("end"):
+                dh["%s_%s" % (code, x["end"])] = dict(code=code, name=x.get("name"), start=str(x.get("start")), end=str(x["end"]), times=x.get("times", 1), seen=str(sdate))
+        with open(os.path.join(outdir, "disposal_history.json"), "w", encoding="utf-8") as f:
+            json.dump(dh, f, ensure_ascii=False)
+        log("處置股存檔：累積 %d 筆" % len(dh))
+    except Exception as ex:
+        log("⚠ 處置股存檔失敗：%s" % ex)
     # 大盤轉多偵測（與上一個交易日比較）
     try:
         try:
@@ -1105,11 +1191,11 @@ def run_site(outdir, workers=4):
         log("⚠ 模擬單失敗：%s" % ex)
         ptxt = ""
     page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div><h2>大盤判斷</h2>", 1)
-    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + ptxt + "<h2>模型怎麼選股", 1)
+    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=d, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
+        json.dump(dict(date=d, market=dict(state=M.get("state"), advice=M.get("advice")), stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
     log("網站已輸出到 %s" % outdir)
 
 # ---------------------------------------------------------------- 產業分類（族群）
@@ -1328,6 +1414,94 @@ def group_dump(d, day, INDM, state):
                 d, x[0], g, nlu, x[5], best, pr, is_limit_up(bars[i - 1]["c"], b0), state,
                 n1["o"] / b0["c"], n1["h"] / b0["c"], n1["l"] / b0["c"], n1["c"] / b0["c"], n2["o"] / b0["c"], n2["h"] / b0["c"], n2["c"] / b0["c"], len(xs)), flush=True)
 
+# ---------------------------------------------------------------- 研究用：處置股歷史、外資買賣超
+def _walk_rows(j):
+    """在任意 JSON 裡找出所有「列」（list）"""
+    out = []
+    def w(x):
+        if isinstance(x, list):
+            if x and all(isinstance(y, (str, int, float)) for y in x):
+                out.append(x)
+            else:
+                for y in x: w(y)
+        elif isinstance(x, dict):
+            for v in x.values(): w(v)
+    w(j)
+    return out
+
+def disposal_history(d0, d1):
+    recs = []
+    urls = [("TW", "https://www.twse.com.tw/rwd/zh/announcement/punish?startDate=%s&endDate=%s&response=json" % (d0.strftime("%Y%m%d"), d1.strftime("%Y%m%d"))),
+            ("TWO", "https://www.tpex.org.tw/www/zh-tw/bulletin/disposal?startDate=%s&endDate=%s&response=json" % (d0.strftime("%Y/%m/%d"), d1.strftime("%Y/%m/%d")))]
+    for mk, url in urls:
+        try:
+            j = http_json(url, tries=2)
+            n = 0
+            for r in _walk_rows(j):
+                cells = [str(x) for x in r]
+                code = next((c.strip() for c in cells if re.match(r"^\s*[1-9]\d{3}\s*$", c)), None)
+                per = next((c for c in cells if len(all_dates_in(c)) >= 2), None)
+                if not code or not per: continue
+                ds = all_dates_in(per)
+                recs.append((code, ds[0], ds[-1])); n += 1
+            log("處置股歷史 %s：%d 筆" % (mk, n))
+        except Exception as e:
+            log("⚠ 處置股歷史 %s 失敗：%s" % (mk, str(e)[:100]))
+    return recs
+
+def foreign_history(dates):
+    """證交所 T86：外陸資買賣超股數（上市）"""
+    out = {}
+    for d in dates:
+        url = "https://www.twse.com.tw/rwd/zh/fund/T86?date=%s&selectType=ALLBUT0999&response=json" % d.strftime("%Y%m%d")
+        try:
+            j = http_json(url, tries=2, wait=3)
+            fields = j.get("fields") or []
+            ki = next((i for i, f in enumerate(fields) if "外陸資買賣超" in f and "不含" in f), None)
+            if ki is None:
+                ki = next((i for i, f in enumerate(fields) if "外" in f and "買賣超" in f), None)
+            day = {}
+            for r in j.get("data") or []:
+                v = num(r[ki]) if ki is not None else None
+                if v is not None: day[str(r[0]).strip()] = v
+            if day: out[d] = day
+        except Exception as e:
+            log("  T86 %s 失敗：%s" % (d, str(e)[:60]))
+        time.sleep(2.5)
+    log("外資買賣超歷史：%d 天" % len(out))
+    return out
+
+def research_extra(data, alld, test_days):
+    idx = {c: {b["d"]: i for i, b in enumerate(v[1])} for c, v in data.items()}
+    # 處置股：處置最後一天收盤買、出關日 +6% 或收盤賣
+    recs = disposal_history(test_days[0], test_days[-1])
+    seen = set()
+    for code, st, en in recs:
+        if (code, en) in seen or code not in data: continue
+        seen.add((code, en))
+        bars = data[code][1]; i = idx[code].get(en)
+        if i is None or i < 61 or i + 1 >= len(bars): continue
+        I = indicators(bars[:i + 1], 0)
+        b0, n1 = bars[i], bars[i + 1]
+        print("DISP,%s,%s,%s,%.2f,%.1f,%d,%d,%d,%.4f,%.4f,%.4f,%.4f" % (en, code, st, I["pct"], I["gap_to_high"], I["lu_20"], I["new_high_120"], b0["c"] >= bars[i - 1]["c"],
+              n1["o"] / b0["c"], n1["h"] / b0["c"], n1["l"] / b0["c"], n1["c"] / b0["c"]), flush=True)
+    # 外資：當天買超股數 vs 過去 20 天平均絕對值
+    fx = foreign_history(test_days)
+    fdays = sorted(fx)
+    for k, d in enumerate(fdays):
+        if k < 20: continue
+        for code, v in fx[d].items():
+            if code not in data or v <= 0: continue
+            hist = [abs(fx[x].get(code, 0)) for x in fdays[k - 20:k]]
+            avg = sum(hist) / 20.0
+            bars = data[code][1]; i = idx[code].get(d)
+            if i is None or i + 1 >= len(bars) or not avg: continue
+            ratio = v / avg
+            if ratio < 3: continue
+            b0, pb, n1 = bars[i], bars[i - 1], bars[i + 1]
+            print("FX,%s,%s,%.1f,%.4f,%.2f,%d,%.4f,%.4f,%.4f,%.4f" % (d, code, ratio, v / max(b0["v"], 1), (b0["c"] / pb["c"] - 1) * 100, is_limit_up(pb["c"], b0),
+                  n1["o"] / b0["c"], n1["h"] / b0["c"], n1["l"] / b0["c"], n1["c"] / b0["c"]), flush=True)
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     log("== 回測最近 %d 個交易日 ==" % days)
@@ -1430,6 +1604,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                       + ",%s,%d,%d,%.2f" % (INDM.get(c, "NA"), ist.get(INDM.get(c), [0])[0], ist.get(INDM.get(c), [0, 0])[1], (ist[INDM[c]][2] / ist[INDM[c]][0]) if INDM.get(c) in ist else 0), flush=True)
             if e["verdict"] == "買進候選":
                 rows.append((d, c, name, e["score"], round(r1, 1), round(h1, 1), round(r5, 1), lu1, state))
+    if os.environ.get("SUS_EXTRA") == "1":
+        research_extra(data, alld, test_days)
     log("")
     log("回測期間 %s ~ %s（%d 天），隔天＝下一個交易日" % (test_days[0], test_days[-1], len(test_days)))
     log("分類 | 檔次 | 隔天收紅 | 隔天盤中曾漲6% | 隔天收漲6%以上 | 隔天漲停 | 隔天跌停 | 隔天平均 | 5天平均")

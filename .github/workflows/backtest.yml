@@ -21,4 +21,5 @@ jobs:
         env:
           TZ: Asia/Taipei
           SUS_DUMP: "1"
+          SUS_EXTRA: "1"
         run: python sus_model.py --backtest ${{ github.event.inputs.days }}

@@ -941,6 +941,24 @@ def update_paper(evals, sdate):
         led = {"orders": [], "start": str(sdate)}
         log("模擬單：建立新帳本")
     today = sdate
+    # 一次性補回：12/10 網站曾被部署成空白，模擬單帳本被重建，C 組 12/9 的換股紀錄遺失 → 依當天 log 補回
+    C_SEED = dict(id="restore-2026-12-09", d0="2026-12-09", codes=["2466", "4174", "8099", "2033", "6140", "6590", "6957", "6925", "2468", "6690"])
+    if led.get("seed_id") != C_SEED["id"] and str(led.get("start")) >= C_SEED["d0"]:
+        try:
+            d0 = datetime.date.fromisoformat(C_SEED["d0"]); names = {e["code"]: e["name"] for e in evals}
+            keep = [o for o in led["orders"] if o.get("mode") != "C"]
+            add = []
+            for code in C_SEED["codes"]:
+                bars = BARS.get(code) or []
+                k = next((i for i, b in enumerate(bars) if b["d"] == d0), None)
+                if k is None or k < 60: raise ValueError("缺 %s 的 %s 資料" % (code, d0))
+                add.append(dict(d0=C_SEED["d0"], code=code, name=names.get(code, code), ref=bars[k]["c"], lim=None,
+                                sc=round((bars[k]["c"] / bars[k - 60]["c"] - 1) * 100), st="pending", mode="C"))
+            led["orders"] = add + keep
+            led["start"] = C_SEED["d0"]; led["mom_last"] = C_SEED["d0"]; led.pop("mom_prev", None); led["seed_id"] = C_SEED["id"]
+            log("模擬單：已補回 C 組 %s 的 10 檔換股紀錄" % C_SEED["d0"])
+        except Exception as ex:
+            log("⚠ 模擬單 C 組補回失敗：%s" % ex)
     # 同一天重跑：移除今天建立的委託
     led["orders"] = [o for o in led["orders"] if o["d0"] != str(today)]
     if led.get("mom_last") == str(today):

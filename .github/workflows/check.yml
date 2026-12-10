@@ -1,7 +1,11 @@
 name: 網站檢查
-# 從外部（未登入）打開網站，確認頁面能開、資料日期、按鍵存在
+# 從外部（未登入）打開網站做自我檢查；Claude 每次觸發後會跑這個並讀 CHECK 行
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      expect:
+        description: "daily 或 intraday"
+        default: daily
 permissions:
   contents: read
 jobs:
@@ -9,21 +13,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: |
-          B=https://a0983488865-sys.github.io/sus-stock-picker
-          for f in "" intraday.html data.json paper.json market.json intraday.json; do
-            code=$(curl -s -o /tmp/p -w '%{http_code}' "$B/$f?t=$(date +%s)")
-            echo "PAGE /$f HTTP=$code SIZE=$(wc -c </tmp/p)"
-            case "$f" in
-              ""|intraday.html)
-                echo "  TITLE: $(grep -o '<h1>[^<]*' /tmp/p | head -1)"
-                echo "  GEN: $(grep -o '產生時間 [^｜]*' /tmp/p | head -1)"
-                echo "  BUTTON: $(grep -c '重跑清單' /tmp/p)"
-                echo "  STALE_BOX: $(grep -c '可能沒有自動更新' /tmp/p)"
-                grep -o "issues/new?[^'\"]*" /tmp/p | head -1 | sed 's/^/  LINK: /'
-                grep -o '<script' /tmp/p | wc -l | sed 's/^/  SCRIPTS: /';;
-              *.json) head -c 300 /tmp/p; echo;;
-            esac
-          done
-          code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=x")
-          echo "ISSUE_NEW_LOGGED_OUT $code"
+      - name: 檢查
+        env:
+          EXPECT: ${{ github.event.inputs.expect || 'daily' }}
+        shell: python
+        run: |
+          import json, os, re, time, urllib.request, datetime
+          B = "https://a0983488865-sys.github.io/sus-stock-picker/"
+          tw = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+          today = str(tw.date()); exp = os.environ["EXPECT"]
+          bad, info = [], []
+          def get(f):
+              try:
+                  with urllib.request.urlopen(B + f + "?t=%d" % time.time(), timeout=30) as r:
+                      return r.status, r.read().decode("utf-8", "replace")
+              except Exception as e:
+                  return str(e)[:60], ""
+          for f in ["", "intraday.html", "data.json", "paper.json", "market.json", "intraday.json"]:
+              st, body = get(f)
+              print("PAGE /%s HTTP=%s SIZE=%d" % (f, st, len(body)))
+              if st != 200: bad.append("/%s 打不開(%s)" % (f, st)); continue
+              if f in ("", "intraday.html"):
+                  if "重跑清單" not in body: bad.append("/%s 沒有重跑按鍵" % f)
+                  m = re.search(r"<h1>([^<]*)", body); info.append("/%s 標題=%s" % (f, m and m.group(1)))
+              if f == "data.json":
+                  d = json.loads(body); n = len(d.get("stocks", []))
+                  info.append("清單日期=%s 檔數=%d 大盤=%s" % (d.get("date"), n, d.get("market", {}).get("state")))
+                  if n < 1000: bad.append("清單只有 %d 檔（異常）" % n)
+                  if exp == "daily" and d.get("date") != today: bad.append("每日清單日期 %s 不是今天 %s（若今天休市則正常）" % (d.get("date"), today))
+              if f == "intraday.json":
+                  d = json.loads(body); info.append("盤中版日期=%s 時間=%s 檔數=%d late=%s" % (d.get("date"), d.get("time"), len(d.get("picks", [])), d.get("late")))
+                  if exp == "intraday" and d.get("date") != today: bad.append("盤中版日期 %s 不是今天 %s（若今天休市則正常）" % (d.get("date"), today))
+              if f == "paper.json":
+                  d = json.loads(body); o = d.get("orders", [])
+                  info.append("模擬單筆數=%d 最近=%s" % (len(o), max([x.get("d0", "") for x in o] or [""])))
+          for i in info: print("INFO", i)
+          print("CHECK_OK" if not bad else "CHECK_FAIL " + "；".join(bad))

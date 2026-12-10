@@ -1469,6 +1469,10 @@ def fetch_today():
     except Exception as e:
         log("⚠ 即時行情失敗，改用開放資料：%s" % e)
         return base, bdate
+    tw = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    if live and ldate and str(ldate) == str(tw.date()) and tw.weekday() < 5 and tw.strftime("%H%M") < "1335":
+        log("⚠ 現在台灣 %s 還沒收盤，不用今天盤中價當收盤，改用前一交易日資料" % tw.strftime("%H:%M"))
+        return base, bdate
     if live and ldate and len(live) > 500 and (not bdate or ldate >= bdate):
         log("使用 %s 的即時行情收盤資料（開放資料日期 %s）" % (ldate, bdate))
         for c, s in live.items():

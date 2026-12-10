@@ -35,12 +35,16 @@ jobs:
               if st != 200: bad.append("/%s 打不開(%s)" % (f, st)); continue
               if f in ("", "intraday.html"):
                   if "重跑清單" not in body: bad.append("/%s 沒有重跑按鍵" % f)
+                  if "cache:'no-store'" not in body: bad.append("/%s 沒有防快取" % f)
+                  g = re.search(r"var G='(\d+)'", body); info.append("/%s 版本=%s" % (f, g and g.group(1)))
                   m = re.search(r"<h1>([^<]*)", body); info.append("/%s 標題=%s" % (f, m and m.group(1)))
               if f == "data.json":
                   d = json.loads(body); n = len(d.get("stocks", []))
                   info.append("清單日期=%s 檔數=%d 大盤=%s" % (d.get("date"), n, d.get("market", {}).get("state")))
                   if n < 1000: bad.append("清單只有 %d 檔（異常）" % n)
                   if exp == "daily" and d.get("date") != today: bad.append("每日清單日期 %s 不是今天 %s（若今天休市則正常）" % (d.get("date"), today))
+              if f in ("market.json", "intraday.json"):
+                  info.append("%s gen=%s" % (f, json.loads(body).get("gen")))
               if f == "intraday.json":
                   d = json.loads(body); info.append("盤中版日期=%s 時間=%s 檔數=%d late=%s" % (d.get("date"), d.get("time"), len(d.get("picks", [])), d.get("late")))
                   if exp == "intraday" and d.get("date") != today: bad.append("盤中版日期 %s 不是今天 %s（若今天休市則正常）" % (d.get("date"), today))

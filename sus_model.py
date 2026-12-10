@@ -1193,6 +1193,14 @@ render();
 </script>
 """
 
+GEN = str(int(time.time()))
+def fresh_js(jsonname):
+    """防快取：打開或切回網頁時，向網站問最新版本號，不一樣就自動重新載入"""
+    return ("<script>(function(){var G='%s';function chk(){fetch('%s?t='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()})"
+            ".then(function(j){if(j.gen&&j.gen!==G){var u=location.pathname+'?v='+j.gen;if(location.search!=='?v='+j.gen)location.replace(u);}}).catch(function(){});}"
+            "chk();document.addEventListener('visibilitychange',function(){if(!document.hidden)chk();});window.addEventListener('pageshow',function(e){if(e.persisted)chk();});})();</script>") % (GEN, jsonname)
+NOCACHE_META = '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">'
+
 RERUN_URL = "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=%E9%87%8D%E8%B7%91%E6%B8%85%E5%96%AE&body=%E7%9B%B4%E6%8E%A5%E6%8C%89%E4%B8%8B%E6%96%B9%E7%B6%A0%E8%89%B2%E6%8C%89%E9%88%95%E9%80%81%E5%87%BA%E5%8D%B3%E5%8F%AF%E3%80%82"
 RERUN_HTML = ("<div class='card'>🔄 清單沒更新？按 <a href='" + RERUN_URL + "' target='_blank' style='display:inline-block;padding:6px 14px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none'>重跑清單</a>"
               "　（需登入 GitHub 帳號，開啟後按綠色「Create」送出；約 6 分鐘後重新整理本頁。"
@@ -1330,7 +1338,7 @@ def run_site(outdir, workers=4):
     # 配置狀態變化通知（交給晚上的通知排程讀 log）
     try:
         mk = locals().get("mk") or dict(date=str(sdate), state=M["state"])
-        mk["core"] = CORE_STATE.get("core"); mk["sat"] = CORE_STATE.get("sat")
+        mk["core"] = CORE_STATE.get("core"); mk["sat"] = CORE_STATE.get("sat"); mk["gen"] = GEN
         with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
             json.dump(mk, f, ensure_ascii=False)
         SATN = {"cash": "放現金", "go": "可以出手（尾盤隔日沖）", "reduce": "減量（只用衛星資金 1/3）"}
@@ -1348,8 +1356,10 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 配置通知失敗：%s" % ex)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
-    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
+    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日 12:30 和 13:10 左右會更新<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
+    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
+    page = page.replace("</body>", fresh_js("market.json") + "</body>", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
@@ -1531,10 +1541,12 @@ def run_intraday(outdir):
             "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now) + "</div>" + RERUN_HTML + "<div>"
     page = render("小誠誠短線選股模型 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
+    page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
+    page = page.replace("</body>", fresh_js("intraday.json") + "</body>", 1)
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "intraday.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=str(ldate), time=now, late=late, picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"]) for e in picks]),
+        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"]) for e in picks]),
                   f, ensure_ascii=False)
     log("尾盤版已輸出")
 

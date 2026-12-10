@@ -1288,15 +1288,28 @@ CORE_STATE = {}
 def long_0050_stats(start=datetime.date(2014, 1, 1)):
     """用 Yahoo 0050.TW 日K「還原收盤」（含配息）實際計算：長抱 vs 跌破 200 日線轉現金。
     2014 以前 Yahoo 的 0050 資料有錯（價格不連續），所以從 2014 起算。"""
-    j = http_json(YAHOO.format(h=1, sym="0050.TW", rng="max", itv="1d"), tries=2)
-    res = j["chart"]["result"][0]
+    res = None
+    for rng in ("15y", "max"):
+        try:
+            j = http_json(YAHOO.format(h=1, sym="0050.TW", rng=rng, itv="1d"), tries=2)
+            r_ = j["chart"]["result"][0]
+            n_ = len(r_.get("timestamp") or [])
+            log("0050 長期資料 %s：%d 筆，間隔 %s" % (rng, n_, (r_.get("meta") or {}).get("dataGranularity")))
+            if n_ > 2500 and (r_.get("meta") or {}).get("dataGranularity", "1d") == "1d":
+                res = r_; break
+        except Exception as ex:
+            log("0050 長期資料 %s 失敗：%s" % (rng, str(ex)[:60]))
+    if res is None:
+        raise RuntimeError("讀不到 0050 長期日K")
     ts = res.get("timestamp") or []
     adj = ((res["indicators"].get("adjclose") or [{}])[0].get("adjclose")) or res["indicators"]["quote"][0]["close"]
     tz8 = datetime.timezone(datetime.timedelta(hours=8))
     rows = [(datetime.datetime.fromtimestamp(t, tz=tz8).date(), a) for t, a in zip(ts, adj) if a]
     rows = [r for r in rows if r[0] >= start - datetime.timedelta(days=320)]
     px = [a for _, a in rows]; ds = [d for d, _ in rows]
-    k0 = next(i for i, d in enumerate(ds) if d >= start and i >= 200)
+    k0 = next((i for i, d in enumerate(ds) if d >= start and i >= 200), None)
+    if k0 is None:
+        raise RuntimeError("資料期間不足（%s~%s，%d 筆）" % (ds[0] if ds else "-", ds[-1] if ds else "-", len(ds)))
     cost = 0.001425 * 2 + 0.001   # 一買一賣手續費 + 0050 證交稅 0.1%
     hold = [1.0]; sw = [1.0]; inm = True; switches = 0
     for i in range(k0 + 1, len(px)):
@@ -1351,7 +1364,7 @@ def core_html(M, led):
                 "200 日線版＝收盤跌破 200 日線當天收盤賣、站回當天收盤買，含手續費與證交稅，現金不計利息。2014 年以前 Yahoo 資料有誤所以不採用；過去績效不代表未來。") % (
                 L["d0"], L["d1"], L["n"], L["yrs"])
     except Exception as ex:
-        log("⚠ 0050 長期計算失敗：%s" % str(ex)[:80])
+        log("⚠ 0050 長期計算失敗：%s %s" % (type(ex).__name__, str(ex)[:80]))
         cmp_ = ""; foot = "0050 長期數字暫時算不出來（資料讀取失敗），先不顯示。"
     core = ("0050 在 200 日線之上，長期趨勢偏多，核心照常長抱。" if above else
             "0050 跌破 200 日線，長期趨勢轉弱。仍建議長抱為主；如果怕大跌，可把核心暫時轉成現金，等站回 200 日線再買回。" + cmp_)

@@ -1198,7 +1198,7 @@ def fresh_js(jsonname):
     """防快取：打開或切回網頁時，向網站問最新版本號，不一樣就自動重新載入"""
     return ("<script>(function(){var G='%s';function chk(){fetch('%s?t='+Date.now(),{cache:'no-store'}).then(function(r){return r.json()})"
             ".then(function(j){if(j.gen&&j.gen!==G){var u=location.pathname+'?v='+j.gen;if(location.search!=='?v='+j.gen)location.replace(u);}}).catch(function(){});}"
-            "chk();document.addEventListener('visibilitychange',function(){if(!document.hidden)chk();});window.addEventListener('pageshow',function(e){if(e.persisted)chk();});})();</script>") % (GEN, jsonname)
+            "chk();setInterval(function(){if(!document.hidden)chk();},180000);document.addEventListener('visibilitychange',function(){if(!document.hidden)chk();});window.addEventListener('pageshow',function(e){if(e.persisted)chk();});})();</script>") % (GEN, jsonname)
 NOCACHE_META = '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">'
 
 RERUN_URL = "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=%E9%87%8D%E8%B7%91%E6%B8%85%E5%96%AE&body=%E7%9B%B4%E6%8E%A5%E6%8C%89%E4%B8%8B%E6%96%B9%E7%B6%A0%E8%89%B2%E6%8C%89%E9%88%95%E9%80%81%E5%87%BA%E5%8D%B3%E5%8F%AF%E3%80%82"

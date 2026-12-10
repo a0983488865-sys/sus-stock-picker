@@ -1485,7 +1485,7 @@ def fetch_today():
 def run_intraday(outdir):
     log("== 盤中尾盤版 ==")
     os.makedirs(outdir, exist_ok=True)
-    keep_pages_files(outdir, ["index.html", "data.json", "paper.json"])
+    keep_pages_files(outdir, ["index.html", "data.json", "paper.json", "market.json", "disposal_history.json"])
     base, _ = fetch_snapshot()
     snap, ldate = fetch_live(base)
     if not snap:

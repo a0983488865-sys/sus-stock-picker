@@ -1,0 +1,29 @@
+name: 網站檢查
+# 從外部（未登入）打開網站，確認頁面能開、資料日期、按鍵存在
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          B=https://a0983488865-sys.github.io/sus-stock-picker
+          for f in "" intraday.html data.json paper.json market.json intraday.json; do
+            code=$(curl -s -o /tmp/p -w '%{http_code}' "$B/$f?t=$(date +%s)")
+            echo "PAGE /$f HTTP=$code SIZE=$(wc -c </tmp/p)"
+            case "$f" in
+              ""|intraday.html)
+                echo "  TITLE: $(grep -o '<h1>[^<]*' /tmp/p | head -1)"
+                echo "  GEN: $(grep -o '產生時間 [^｜]*' /tmp/p | head -1)"
+                echo "  BUTTON: $(grep -c '重跑清單' /tmp/p)"
+                echo "  STALE_BOX: $(grep -c '可能沒有自動更新' /tmp/p)"
+                grep -o "issues/new?[^'\"]*" /tmp/p | head -1 | sed 's/^/  LINK: /'
+                grep -o '<script' /tmp/p | wc -l | sed 's/^/  SCRIPTS: /';;
+              *.json) head -c 300 /tmp/p; echo;;
+            esac
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=x")
+          echo "ISSUE_NEW_LOGGED_OUT $code"

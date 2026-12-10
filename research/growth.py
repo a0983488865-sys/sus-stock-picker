@@ -27,6 +27,7 @@ def get(url):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read()
+DEBUGGED = []
 def fetch_rev_month(y, m):
     out = {}
     for mkt in ("sii", "otc"):
@@ -37,6 +38,9 @@ def fetch_rev_month(y, m):
                 try:
                     txt = get(url).decode("cp950", errors="ignore")
                     rows = ROW.findall(txt)
+                    if not rows and not DEBUGGED:
+                        DEBUGGED.append(1); i = txt.find("<tr align=right")
+                        log("  解析失敗樣本 %s：%s" % (url, txt[i:i + 600] if i >= 0 else txt[:600]))
                     if rows:
                         for c, v in rows: out[c] = int(v.replace(",", ""))
                         ok = True; break
@@ -44,7 +48,7 @@ def fetch_rev_month(y, m):
                     err = e; time.sleep(1)
             if ok: break
         if not ok: log("  營收抓不到 %d-%02d %s" % (y, m, mkt))
-        time.sleep(0.4)
+        time.sleep(0.2)
     return out
 
 def load_revenue():
@@ -60,6 +64,9 @@ def load_revenue():
             r = fetch_rev_month(y, m)
             if r: rev[k] = r
             log("營收 %s：%d 家" % (k, len(r)))
+            if len(rev) % 12 == 0: json.dump(rev, open(f, "w"))
+            if len(rev) <= 1 and not r:
+                log("第一個月就抓不到，停止"); break
         m += 1
         if m == 13: y, m = y + 1, 1
     json.dump(rev, open(f, "w"))

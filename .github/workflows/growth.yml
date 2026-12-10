@@ -17,7 +17,7 @@ jobs:
       - name: 回測
         env:
           TZ: Asia/Taipei
-        run: python research/probe.py
+        run: python research/growth.py
       - name: 存結果
         if: always()
         run: |

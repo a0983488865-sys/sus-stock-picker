@@ -1202,9 +1202,19 @@ def fresh_js(jsonname):
 NOCACHE_META = '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">'
 
 RERUN_URL = "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=%E9%87%8D%E8%B7%91%E6%B8%85%E5%96%AE&body=%E7%9B%B4%E6%8E%A5%E6%8C%89%E4%B8%8B%E6%96%B9%E7%B6%A0%E8%89%B2%E6%8C%89%E9%88%95%E9%80%81%E5%87%BA%E5%8D%B3%E5%8F%AF%E3%80%82"
-RERUN_HTML = ("<div class='card'>🔄 清單沒更新？按 <a href='" + RERUN_URL + "' target='_blank' style='display:inline-block;padding:6px 14px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none'>重跑清單</a>"
-              "　（需登入 GitHub 帳號，開啟後按綠色「Create」送出；約 6 分鐘後重新整理本頁。"
-              "9:00~13:25 重跑盤中尾盤版，13:35 以後重跑每日清單；10 分鐘內重複按不會再跑。）</div>")
+WORKER_URL = ""  # Cloudflare Worker 網址（一鍵重跑）；空白時改用 GitHub issue 方式
+_BTN = "display:inline-block;padding:6px 14px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none;border:0;font-size:inherit"
+if WORKER_URL:
+    RERUN_HTML = ("<div class='card'>🔄 清單沒更新？按 <button id='rerunBtn' style='" + _BTN + "'>重跑清單</button> <span id='rerunMsg'></span>"
+                  "<div style='font-size:12px;color:#666;margin-top:4px'>9:00~13:25 重跑盤中尾盤版，13:35 以後重跑每日清單；10 分鐘內重複按不會再跑。按了之後約 6 分鐘網頁會自己更新。"
+                  "按鈕沒反應時可改用 <a href='" + RERUN_URL + "' target='_blank'>備用方式</a>（需登入 GitHub）。</div></div>"
+                  "<script>document.getElementById('rerunBtn').onclick=function(){var b=this,m=document.getElementById('rerunMsg');b.disabled=true;m.textContent='送出中…';"
+                  "fetch('" + WORKER_URL + "',{method:'POST'}).then(function(r){return r.json()}).then(function(j){m.textContent=(j.ok?'✅ ':'⚠ ')+j.msg;})"
+                  ".catch(function(){m.textContent='⚠ 連不上，請稍後再試或用備用方式';}).finally(function(){setTimeout(function(){b.disabled=false},5000);});};</script>")
+else:
+    RERUN_HTML = ("<div class='card'>🔄 清單沒更新？按 <a href='" + RERUN_URL + "' target='_blank' style='" + _BTN + "'>重跑清單</a>"
+                  "　（需登入 GitHub 帳號，開啟後按綠色「Create」送出；約 6 分鐘後網頁會自己更新。"
+                  "9:00~13:25 重跑盤中尾盤版，13:35 以後重跑每日清單；10 分鐘內重複按不會再跑。）</div>")
 
 STALE_HTML = """
 <div id='stale' class='card' style='display:none;border:2px solid #d0021b'></div>

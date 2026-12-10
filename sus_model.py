@@ -1513,6 +1513,9 @@ def run_intraday(outdir):
     for e in sorted(picks, key=lambda e: -e["score"]):
         log("  %s %s %d分 現價%s %+.1f%%" % (e["code"], e["name"], e["score"], fmt(e["I"]["c"]), e["I"]["pct"]))
     now = datetime.datetime.now().strftime("%H:%M")
+    late = now > "13:25"
+    if late:
+        log("（現在 %s 已過 13:25：本次結果不列入模擬單）" % now)
     note = ("<b>盤中尾盤版（資料時間 %s %s）</b><br>這是盤中價格算出的清單，<b>不是收盤價</b>。用法（書中尾盤隔日沖）："
             "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
             "回測：這種買法勝率約 73%%、平均每筆 +3%%（扣成本），但仍有約 3%% 隔天跌停，請先用 3 成資金或零股。"
@@ -1522,7 +1525,7 @@ def run_intraday(outdir):
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "intraday.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=str(ldate), time=now, picks=[dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"]) for e in picks]),
+        json.dump(dict(date=str(ldate), time=now, late=late, picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"]) for e in picks]),
                   f, ensure_ascii=False)
     log("尾盤版已輸出")
 

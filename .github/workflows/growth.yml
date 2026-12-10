@@ -2,7 +2,7 @@ name: 成長股研究
 on:
   push:
     branches: [claude/project-thread-9lt8j1]
-    paths: ["research/growth.py", ".github/workflows/growth.yml"]
+    paths: ["research/probe.py", "research/growth.py", ".github/workflows/growth.yml"]
 permissions:
   contents: write
 jobs:
@@ -17,7 +17,7 @@ jobs:
       - name: 回測
         env:
           TZ: Asia/Taipei
-        run: python research/growth.py
+        run: python research/probe.py
       - name: 存結果
         if: always()
         run: |

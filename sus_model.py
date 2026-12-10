@@ -698,6 +698,8 @@ BT_CAVEAT = "回測僅含現存股票，勝率可能高估"
 def bt_regime_note(st):
     bt = load_bt(); g = (bt.get("regime") or {}).get(st)
     if not g:
+        if st == "空頭":
+            return "空頭時模型直接不給買進候選，所以沒有回測樣本。" + REGIME[st][1]
         return "（尚無回測數字）" + REGIME[st][1]
     return ("回測 %s~%s：大盤%s時，最強漲停股（不看大盤濾網）尾盤買、隔天 +6%% 或收盤賣，勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）、隔天跌停 %.0f%%，樣本 n=%d 筆。"
             "已排除一字漲停買不到的、含處置股加分。⚠ %s。%s") % (bt["period"][0], bt["period"][1], st, g["w"], g["r"], g["ld"], g["n"], BT_CAVEAT, REGIME[st][1])

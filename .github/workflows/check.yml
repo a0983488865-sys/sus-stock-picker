@@ -47,5 +47,14 @@ jobs:
               if f == "paper.json":
                   d = json.loads(body); o = d.get("orders", [])
                   info.append("模擬單筆數=%d 最近=%s" % (len(o), max([x.get("d0", "") for x in o] or [""])))
+          # 不加參數直接打開（跟手機一樣），看 CDN 給的是不是最新
+          try:
+              with urllib.request.urlopen(B, timeout=30) as r:
+                  body = r.read().decode("utf-8", "replace")
+                  print("HEADERS", r.headers.get("Cache-Control"), r.headers.get("Age"), r.headers.get("Last-Modified"))
+              m = re.search(r"<h1>([^<]*)", body); info.append("無參數首頁標題=%s" % (m and m.group(1)))
+              if today not in (m and m.group(1) or "") and exp == "daily": bad.append("不加參數打開首頁仍是舊版")
+          except Exception as e:
+              bad.append("無參數首頁打不開 %s" % e)
           for i in info: print("INFO", i)
           print("CHECK_OK" if not bad else "CHECK_FAIL " + "；".join(bad))

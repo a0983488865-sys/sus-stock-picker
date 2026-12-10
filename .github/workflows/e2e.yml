@@ -1,0 +1,41 @@
+name: 手機實測
+# 用無頭瀏覽器（iPad 模擬）打開網站並按「重跑清單」
+on:
+  workflow_dispatch:
+    inputs:
+      click:
+        description: "要不要真的按按鈕 yes/no"
+        default: "no"
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: npm i playwright@1 && npx playwright install --with-deps chromium
+      - env:
+          CLICK: ${{ github.event.inputs.click }}
+        run: |
+          cat > t.js <<'JS'
+          const { chromium, devices } = require('playwright');
+          (async () => {
+            const b = await chromium.launch();
+            const c = await b.newContext({ ...devices['iPad Pro 11'] });
+            const p = await c.newPage();
+            p.on('console', m => console.log('CONSOLE', m.text()));
+            await p.goto('https://a0983488865-sys.github.io/sus-stock-picker/', { waitUntil: 'networkidle' });
+            await p.waitForTimeout(3000);
+            console.log('URL', p.url());
+            console.log('TITLE', await p.locator('h1').first().innerText());
+            const btn = p.locator('#rerunBtn');
+            console.log('BUTTON', await btn.count());
+            if (process.env.CLICK === 'yes' && await btn.count()) {
+              await btn.click();
+              await p.waitForFunction(() => { const t = document.getElementById('rerunMsg').textContent; return t && t !== '送出中…'; }, null, { timeout: 30000 });
+              console.log('MSG', await p.locator('#rerunMsg').innerText());
+            }
+            await b.close();
+          })();
+          JS
+          node t.js

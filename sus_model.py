@@ -1202,7 +1202,7 @@ def fresh_js(jsonname):
 NOCACHE_META = '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">'
 
 RERUN_URL = "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=%E9%87%8D%E8%B7%91%E6%B8%85%E5%96%AE&body=%E7%9B%B4%E6%8E%A5%E6%8C%89%E4%B8%8B%E6%96%B9%E7%B6%A0%E8%89%B2%E6%8C%89%E9%88%95%E9%80%81%E5%87%BA%E5%8D%B3%E5%8F%AF%E3%80%82"
-WORKER_URL = ""  # Cloudflare Worker 網址（一鍵重跑）；空白時改用 GitHub issue 方式
+WORKER_URL = "https://sus-rerun.a0983488865.workers.dev"  # Cloudflare Worker 網址（一鍵重跑）；空白時改用 GitHub issue 方式
 _BTN = "display:inline-block;padding:6px 14px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none;border:0;font-size:inherit"
 if WORKER_URL:
     RERUN_HTML = ("<div class='card'>🔄 清單沒更新？按 <button id='rerunBtn' style='" + _BTN + "'>重跑清單</button> <span id='rerunMsg'></span>"

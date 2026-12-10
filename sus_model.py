@@ -680,13 +680,35 @@ input{font-size:16px;padding:6px 8px;width:140px}button{font-size:15px;padding:6
 """
 
 REGIME = {
-    "多頭": ("適合：短線（尾盤隔日沖）",
-             "回測 240 天：多頭時短線買進候選尾盤買、隔天賣，勝率約 73%、平均每筆 +3.0%（持有 1 天）。波段策略中最好的「動能輪動」約每 20 天 +7.6%、勝率約五成，換算效率不如短線，而且樣本少。"),
-    "震盪": ("適合：短線但減量（只做最強的漲停股，用零股或 3 成以下資金）",
-             "回測：震盪時最強的漲停股尾盤買勝率約 68%、平均 +2.3%，但隔天跌停機率約 7%（多頭的 2 倍多），所以模型不列買進候選，只放觀察。波段不建議：動能輪動在震盪期平均 -6.4%。"),
-    "空頭": ("適合：觀望（只賣不買，持股降到 1/10，可用 0050 避險）",
-             "回測：空頭時短線平均約 -0.4%、隔天跌停機率約 17%；波段的箱型突破平均 -4%。兩種都不建議，等大盤轉多（轉多當天會通知你）。"),
+    "多頭": ("適合：短線（尾盤隔日沖）", "波段策略（動能輪動、箱型突破等）在 12/9 的一次性研究裡都不如短線。"),
+    "震盪": ("適合：短線但減量（只做最強的漲停股，用零股或 3 成以下資金）", "震盪時模型不列買進候選，只放觀察。波段在震盪期的一次性研究是虧損，不建議。"),
+    "空頭": ("適合：觀望（只賣不買，持股降到 1/10，可用 0050 避險）", "短線和波段在空頭都不建議，等大盤轉多（轉多當天會通知你）。"),
 }
+
+def load_bt():
+    """回測程式產生的摘要（backtest_summary.json，由 --backtest 的 BTJSON 輸出存成）"""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "backtest_summary.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+BT_CAVEAT = "回測僅含現存股票，勝率可能高估"
+
+def bt_regime_note(st):
+    bt = load_bt(); g = (bt.get("regime") or {}).get(st)
+    if not g:
+        return "（尚無回測數字）" + REGIME[st][1]
+    return ("回測 %s~%s：大盤%s時，最強漲停股（不看大盤濾網）尾盤買、隔天 +6%% 或收盤賣，勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）、隔天跌停 %.0f%%，樣本 n=%d 筆。"
+            "已排除一字漲停買不到的、含處置股加分。⚠ %s。%s") % (bt["period"][0], bt["period"][1], st, g["w"], g["r"], g["ld"], g["n"], BT_CAVEAT, REGIME[st][1])
+
+def bt_cand_note():
+    bt = load_bt(); c = bt.get("cand") or {}
+    if not c.get("na"):
+        return "（尚無回測數字）"
+    return ("回測 %s~%s：買進候選尾盤買 勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）、隔天跌停 %.0f%%，樣本 n=%d 筆（一字漲停買不到的 %d 筆不算）。⚠ %s。"
+            % (bt["period"][0], bt["period"][1], c["wa"], c["ra"], c["lda"], c["na"], (bt.get("locked") or {}).get("A_buy", 0), BT_CAVEAT))
+
 
 def vtag(v):
     cls = {"買進候選": "t-buy", "觀察": "t-watch", "避開": "t-avoid"}.get(v, "t-no")
@@ -731,7 +753,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
         P.append("<div>漲停／跌停家數<br><span class='big'><span class='up'>%d</span> / <span class='dn'>%d</span></span></div>" % (M["n_lu"], M["n_ld"]))
         P.append("</div><p><b>建議：</b>%s</p>" % h(M["advice"]))
         if st in REGIME:
-            P.append("<p style='font-size:17px'><b>🧭 現在%s</b></p><p class='small'>%s</p>" % (h(REGIME[st][0]), h(REGIME[st][1])))
+            P.append("<p style='font-size:17px'><b>🧭 現在%s</b></p><p class='small'>%s</p>" % (h(REGIME[st][0]), h(bt_regime_note(st))))
         for n in M["notes"]:
             P.append("<p class='warn'>⚠ %s</p>" % h(n))
         P.append("</div>")
@@ -770,7 +792,7 @@ RULES_HTML = """
 <b>結論</b>：分數 ≥45、沒有排除條件，而且通過 v2 濾網（今天收漲停、連續漲停不超過 3 根、大盤多頭）→ 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
 <b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
-<b>短線還是波段（已驗證）</b>：我回測了 4 種波段策略（趨勢跟隨站上季線、箱型突破口字法、動能輪動、強勢股抱牢用書中出場），在 240 天裡都不如短線尾盤隔日沖：波段勝率只有 25%~44%，平均每天報酬 0.04%~0.23%，短線多頭時每筆 +3%。所以模型以短線為主，依大盤狀態顯示「現在適合」的做法。<br><b>美股（已驗證）</b>：前一晚費城半導體指數跌超過 3% 時，盤中尾盤版會提醒減量（回測勝率降到約 65%、隔天跌停機率約 8%）。「持有那晚美股大跌就開盤先賣」「大漲就多抱一天」回測都沒有比較好，所以沒採用。<br><b>族群比價（已驗證）</b>：每檔候選會顯示所屬族群今天的平均漲幅、同族群漲停股。240 天回測：族群同步走強（平均漲 2% 以上）的候選，尾盤買勝率約 76%；族群下跌時約 68%，所以族群只當參考、不當門檻。書中「同族群一檔漲停、隔天買沒漲的落後股」我也用 240 天、14 萬筆資料測過：扣掉手續費和稅後平均是虧損（相關性最高的配對也只是打平），所以<b>沒有</b>放進買進訊號。<br><b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
+<b>⚠ 以下幾段是 2026-12-09 的一次性研究數字，不會隨回測自動更新，而且回測只含現存股票、勝率可能高估。</b><br><b>短線還是波段（已驗證）</b>：我回測了 4 種波段策略（趨勢跟隨站上季線、箱型突破口字法、動能輪動、強勢股抱牢用書中出場），在 240 天裡都不如短線尾盤隔日沖：波段勝率只有 25%~44%，平均每天報酬 0.04%~0.23%，短線多頭時每筆 +3%。所以模型以短線為主，依大盤狀態顯示「現在適合」的做法。<br><b>美股（已驗證）</b>：前一晚費城半導體指數跌超過 3% 時，盤中尾盤版會提醒減量（回測勝率降到約 65%、隔天跌停機率約 8%）。「持有那晚美股大跌就開盤先賣」「大漲就多抱一天」回測都沒有比較好，所以沒採用。<br><b>族群比價（已驗證）</b>：每檔候選會顯示所屬族群今天的平均漲幅、同族群漲停股。240 天回測：族群同步走強（平均漲 2% 以上）的候選，尾盤買勝率約 76%；族群下跌時約 68%，所以族群只當參考、不當門檻。書中「同族群一檔漲停、隔天買沒漲的落後股」我也用 240 天、14 萬筆資料測過：扣掉手續費和稅後平均是虧損（相關性最高的配對也只是打平），所以<b>沒有</b>放進買進訊號。<br><b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
 <b>我自己推定的數字</b>（書沒寫明確門檻）：「漲不停」= 近10日漲 ≥20% 且在 5 日線上，或近 5 日至少 4 天收紅且累漲 ≥10%；「左邊有山」= 半年到一年內有高於現價 2% 以上的前高；「差一點」= 距前高 3% 內；爆量 = 20 日均量 2 倍；分數門檻 45/20。
 </div>
 """
@@ -1429,7 +1451,7 @@ def group_note(code, M):
     if peers:
         txt += "；同族群漲停：" + "、".join(peers[:5]) + ("…" if len(peers) > 5 else "")
     if t_["avg"] >= 2:
-        txt += "。族群同步走強（回測：這類候選尾盤買勝率約 76%，族群平均下跌時約 68%）"
+        txt += "。族群同步走強（12/9 一次性研究：這類候選尾盤買勝率約 76%，族群平均下跌時約 68%；僅含現存股票，可能高估）"
     elif t_["avg"] < 0:
         txt += "。族群平均下跌，屬於孤軍上漲，力道可能較弱"
     return txt
@@ -1521,7 +1543,7 @@ def run_intraday(outdir):
             sox = (prevs[-1]["c"] / prevs[-2]["c"] - 1) * 100
             log("前一晚費半 %s %+.2f%%" % (prevs[-1]["d"], sox))
             if sox <= -3:
-                M["notes"].insert(0, "前一晚美股費城半導體指數大跌 %.1f%%：今天尾盤減量（最多平常的一半）。回測：這種日子勝率約 65%%、隔天跌停機率約 8%%，是平常的 3 倍。" % sox)
+                M["notes"].insert(0, "前一晚美股費城半導體指數大跌 %.1f%%：今天尾盤減量（最多平常的一半）。12/9 一次性研究：這種日子勝率約 65%%、隔天跌停機率約 8%%，約平常的 3 倍（僅含現存股票，可能高估）。" % sox)
             else:
                 M["notes"].append("前一晚美股費城半導體指數 %+.1f%%（跌超過 3%% 才需要減量）。" % sox)
     except Exception as ex:
@@ -1547,7 +1569,7 @@ def run_intraday(outdir):
         log("（現在 %s 已過 13:25：本次結果不列入模擬單）" % now)
     note = ("<b>盤中尾盤版（資料時間 %s %s）</b><br>這是盤中價格算出的清單，<b>不是收盤價</b>。用法（書中尾盤隔日沖）："
             "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
-            "回測：這種買法勝率約 73%%、平均每筆 +3%%（扣成本），但仍有約 3%% 隔天跌停，請先用 3 成資金或零股。"
+            + bt_cand_note().replace("%", "%%") + "請先用 3 成資金或零股。"
             "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now) + "</div>" + RERUN_HTML + "<div>"
     page = render("小誠誠短線選股模型 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
@@ -1800,6 +1822,25 @@ def run_backtest(days=60, workers=4, outdir=None):
     stats = {}
     rows = []
     states = {}; cands = {}
+    # 處置股歷史（和實盤 evaluate 用同樣的加分規則）
+    drecs = sorted(set(disposal_history(test_days[0] - datetime.timedelta(days=45), alld[-1])))
+    dby = {}
+    for code, st_, en_ in drecs:
+        if st_ and en_ and st_ <= en_: dby.setdefault(code, []).append((st_, en_))
+    def disp_on(d):
+        """當天公告中的處置股 -> {code: {start, end, times}}；times＝近 45 天內處置次數（含這次）"""
+        out = {}
+        for code, pers in dby.items():
+            cur = [p_ for p_ in pers if p_[0] <= d <= p_[1]]
+            if not cur: continue
+            st_, en_ = max(cur, key=lambda p_: p_[1])
+            times = sum(1 for p_ in pers if p_[0] <= d and p_[1] >= d - datetime.timedelta(days=45))
+            out[code] = dict(start=st_, end=en_, times=times)
+        return out
+    log("處置股歷史：%d 筆（%d 檔）" % (len(drecs), len(dby)))
+    dispn = 0
+    locked = dict(A_buy=0, A_sell=0, B_buy=0, B_sell=0)
+    regime = {}
     for d in test_days:
         # 當天全市場
         day = []
@@ -1818,6 +1859,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                                 ma(txc[:ti + 1], 20) if ti is not None else None, ma(txc[:ti + 1], 60) if ti is not None else None, lu, ld)
         M = {"state": state}
         states[d] = state
+        dday = disp_on(d)
         topv = set(x[0] for x in sorted(day, key=lambda x: -x[6])[:60])
         # 族群強度
         ist = {}
@@ -1833,7 +1875,8 @@ def run_backtest(days=60, workers=4, outdir=None):
             month1 = d.replace(day=1)
             ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
             I = indicators(bars[:i + 1], ath)
-            e = evaluate(c, name, I, {}, M, d)
+            e = evaluate(c, name, I, dday, M, d)
+            if c in dday: dispn += 1
             nb = bars[i + 1]
             r1 = (nb["c"] / bars[i]["c"] - 1) * 100
             h1 = (nb["h"] / bars[i]["c"] - 1) * 100
@@ -1842,16 +1885,49 @@ def run_backtest(days=60, workers=4, outdir=None):
             st = stats.setdefault(e["verdict"], dict(n=0, up=0, h6=0, c6=0, lu=0, r1=0.0, r5=0.0, ld=0))
             st["n"] += 1; st["up"] += r1 > 0; st["h6"] += h1 >= 6; st["c6"] += r1 >= 6; st["lu"] += lu1
             st["ld"] += is_limit_down(bars[i]["c"], nb); st["r1"] += r1; st["r5"] += r5
-            c0 = bars[i]["c"]; tp = c0 * 1.06
-            sc_ = nb["o"] if nb["o"] >= tp else (tp if nb["h"] >= tp else nb["c"])
-            rc = (sc_ / c0 - 1 - COST) * 100
-            ro = 0.0
-            if i + 2 < len(bars):
-                n2_ = bars[i + 2]; tpo = nb["o"] * 1.06
-                so = n2_["o"] if n2_["o"] >= tpo else (tpo if n2_["h"] >= tpo else n2_["c"])
-                ro = (so / nb["o"] - 1 - COST) * 100
+            c0 = bars[i]["c"]
+            def sell_from(k, entry):
+                """第 k 根賣：+6% 停利或收盤賣；若當天一字跌停鎖死賣不掉，順延到下一天開盤（不假設成交）"""
+                tp_ = entry * 1.06; stuck = 0
+                while k < len(bars):
+                    bk, pk = bars[k], bars[k - 1]
+                    if is_limit_down(pk["c"], bk) and bk["h"] <= bk["l"]:
+                        stuck = 1; k += 1; continue
+                    if stuck:
+                        return bk["o"], stuck
+                    return (bk["o"] if bk["o"] >= tp_ else (tp_ if bk["h"] >= tp_ else bk["c"])), stuck
+                return None, stuck
             st.setdefault("rc", 0.0); st.setdefault("wc", 0); st.setdefault("ro", 0.0); st.setdefault("wo", 0)
-            st["rc"] += rc; st["wc"] += rc > 0; st["ro"] += ro; st["wo"] += ro > 0
+            st.setdefault("na", 0); st.setdefault("nbb", 0); st.setdefault("lda", 0)
+            # A：當天尾盤買。當天一字漲停（漲停且最低＝收盤）＝排不到，不算成交
+            a_lock = is_limit_up(bars[i - 1]["c"], bars[i]) and bars[i]["l"] >= bars[i]["c"]
+            rc = None
+            if a_lock:
+                if e["verdict"] == "買進候選": locked["A_buy"] += 1
+            else:
+                sp, stk = sell_from(i + 1, c0)
+                if sp is not None:
+                    rc = (sp / c0 - 1 - COST) * 100
+                    st["rc"] += rc; st["wc"] += rc > 0; st["na"] += 1; st["lda"] += is_limit_down(c0, nb)
+                    if stk and e["verdict"] == "買進候選": locked["A_sell"] += 1
+            # B：隔天開盤買。隔天一字漲停（開＝高＝低＝漲停）買不到
+            ro = None
+            if i + 2 < len(bars):
+                b_lock = is_limit_up(c0, nb) and nb["l"] >= nb["h"]
+                if b_lock:
+                    if e["verdict"] == "買進候選": locked["B_buy"] += 1
+                else:
+                    sp, stk = sell_from(i + 2, nb["o"])
+                    if sp is not None:
+                        ro = (sp / nb["o"] - 1 - COST) * 100
+                        st["ro"] += ro; st["wo"] += ro > 0; st["nbb"] += 1
+                        if stk and e["verdict"] == "買進候選": locked["B_sell"] += 1
+            # 各大盤狀態下「不看大盤濾網時會是買進候選」的 A 成績（給網頁「現在適合」用）
+            mf = [w_ for w_ in e["warns"] if w_.startswith("濾網：")]
+            pre = e["verdict"] == "買進候選" or (e["verdict"] == "觀察" and mf and all("大盤不是多頭" in w_ for w_ in mf))
+            if pre and rc is not None:
+                g_ = regime.setdefault(state, dict(n=0, w=0, r=0.0, ld=0))
+                g_["n"] += 1; g_["w"] += rc > 0; g_["r"] += rc; g_["ld"] += is_limit_down(c0, nb)
             if DUMP:
                 n2 = bars[min(i + 2, len(bars) - 1)]
                 body = b_ = bars[i]
@@ -1881,11 +1957,27 @@ def run_backtest(days=60, workers=4, outdir=None):
             st["lu"] * 100 / n, st["ld"] * 100 / n, st["r1"] / n, st["r5"] / n))
     log("")
     log("模擬交易（已扣成本 0.585%）：A=當天尾盤買、隔天 +6% 或收盤賣；B=隔天開盤買、第三天 +6% 或收盤賣")
+    log("（一字漲停買不到的不算成交；一字跌停賣不掉的順延到能賣的那天開盤賣）")
     for k in ("買進候選", "觀察"):
         st = stats.get(k)
         if st and st["n"]:
-            n = st["n"]
-            log("%s | A 勝率 %.0f%% 平均 %+.2f%% | B 勝率 %.0f%% 平均 %+.2f%%" % (k, st["wc"] * 100 / n, st["rc"] / n, st["wo"] * 100 / n, st["ro"] / n))
+            na, nb_ = max(st["na"], 1), max(st["nbb"], 1)
+            log("%s | A 成交 %d 筆 勝率 %.0f%% 平均 %+.2f%% | B 成交 %d 筆 勝率 %.0f%% 平均 %+.2f%%" % (k, st["na"], st["wc"] * 100 / na, st["rc"] / na, st["nbb"], st["wo"] * 100 / nb_, st["ro"] / nb_))
+    log("買進候選一字鎖死：A 買不到 %d、A 賣不掉順延 %d、B 買不到 %d、B 賣不掉順延 %d" % (locked["A_buy"], locked["A_sell"], locked["B_buy"], locked["B_sell"]))
+    log("回測中處於處置期的樣本 %d 筆" % dispn)
+    for k_ in ("多頭", "震盪", "空頭"):
+        g_ = regime.get(k_)
+        if g_ and g_["n"]:
+            log("大盤%s（不看大盤濾網的候選）A：%d 筆 勝率 %.0f%% 平均 %+.2f%% 隔天跌停 %.0f%%" % (k_, g_["n"], g_["w"] * 100 / g_["n"], g_["r"] / g_["n"], g_["ld"] * 100 / g_["n"]))
+    cs = stats.get("買進候選") or {}
+    summ = dict(period=[str(test_days[0]), str(test_days[-1])], days=len(test_days), universe=len(data),
+                cand=dict(n=cs.get("n", 0), na=cs.get("na", 0), wa=round(cs.get("wc", 0) * 100 / max(cs.get("na", 0), 1), 1),
+                          ra=round(cs.get("rc", 0) / max(cs.get("na", 0), 1), 2), lda=round(cs.get("lda", 0) * 100 / max(cs.get("na", 0), 1), 1),
+                          nb=cs.get("nbb", 0), wb=round(cs.get("wo", 0) * 100 / max(cs.get("nbb", 0), 1), 1), rb=round(cs.get("ro", 0) / max(cs.get("nbb", 0), 1), 2)),
+                locked=locked, disp_records=len(drecs), disp_samples=dispn,
+                regime={k_: dict(n=g_["n"], w=round(g_["w"] * 100 / g_["n"], 1), r=round(g_["r"] / g_["n"], 2), ld=round(g_["ld"] * 100 / g_["n"], 1))
+                        for k_, g_ in regime.items() if g_["n"]})
+    print("BTJSON " + json.dumps(summ, ensure_ascii=False), flush=True)
     log("")
     log("最近 15 筆買進候選：")
     for r in rows[-15:]:

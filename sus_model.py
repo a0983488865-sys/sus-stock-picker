@@ -19,7 +19,8 @@ LOG = []
 BARS = {}
 ATH_STAT = dict(fetch=0, cache=0)
 BACK_ONCE = True
-OLD_RULES = False   # True＝2026-12-10 以前的大盤規則（扣分＋4 大權值股計分），只給回測對照用   # 「剛站回季線」只算突破當天
+OLD_RULES = False   # True＝2026-12-10 以前的大盤扣分（空頭 −10、震盪 −3），只給回測對照用
+WEIGHT_SCORE = True # 4 大權值股平均計入大盤判斷（書中規則）。12/11 回測：拿掉後候選勝率持平、平均 −0.08%、隔天跌停 2%→3%，所以保留   # 「剛站回季線」只算突破當天
 DUMP = os.environ.get("SUS_DUMP") == "1"
 
 def log(msg):
@@ -493,11 +494,10 @@ def market_state(snap):
     if M.get("taiex") and M.get("taiex_ma60"):
         score += 1 if M["taiex"] >= M["taiex_ma60"] else -1
         score += 1 if M["taiex"] >= M["taiex_ma20"] else -1
-    if OLD_RULES and M["w_avg"] is not None:
+    if WEIGHT_SCORE and M["w_avg"] is not None:
         if M["w_avg"] <= -3: score -= 2
         elif M["w_avg"] < -1: score -= 1
         elif M["w_avg"] > 1: score += 1
-    # 2026-12-11 起：4 大權值股當天平均只當文字提醒、不計分（單日等權雜訊大）；只用加權指數 vs 月線/季線 + 漲跌停家數
     if ld > lu and ld >= 10: score -= 1
     if lu > ld * 3 and lu >= 20: score += 1
     if score >= 2:
@@ -511,7 +511,7 @@ def market_state(snap):
         if lv and M["taiex"] >= lv * 1000 * 0.98:
             M["notes"].append("加權指數接近整數關卡 %d 點，容易震盪，要減量。" % (lv * 1000))
     if M["w_avg"] is not None and M["w_avg"] <= -3:
-        M["notes"].append("4 大權值股重挫（平均 %.1f%%），不投入新資金、果斷減碼；只找逆勢漲停或不跌的股票。（文字提醒，不計入大盤分數）" % M["w_avg"])
+        M["notes"].append("4 大權值股重挫（平均 %.1f%%），不投入新資金、果斷減碼；只找逆勢漲停或不跌的股票。" % M["w_avg"])
     s2330 = snap.get("2330")
     if s2330 and s2330.get("pct") is not None and s2330["pct"] <= -9:
         M["notes"].append("領頭羊台積電跌近跌停，盡量不買。")
@@ -780,7 +780,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
                 fmt(M["taiex"]), pct_html(M["taiex_pct"]), fmt(M["taiex_ma20"]), fmt(M["taiex_ma60"]), M.get("taiex_date"),
                 " <b style='color:#d0021b'>⚠ 不是今天</b>" if M.get("snap_date") and M.get("taiex_date") != M.get("snap_date") else ""))
         if M.get("w_avg") is not None:
-            P.append("<div>4 大權值股平均（參考，不計分）<br><span class='big'>%s</span><br><span class='small'>%s</span></div>" % (
+            P.append("<div>4 大權值股平均<br><span class='big'>%s</span><br><span class='small'>%s</span></div>" % (
                 pct_html(M["w_avg"]), "、".join("%s %s" % (n, pct_html(p)) for _, n, _, p in M["weights"])))
         P.append("<div>漲停／跌停家數<br><span class='big'><span class='up'>%d</span> / <span class='dn'>%d</span></span></div>" % (M["n_lu"], M["n_ld"]))
         P.append("</div><p><b>建議：</b>%s</p>" % h(M["advice"]))
@@ -825,7 +825,7 @@ RULES_HTML = """
 <b>第一步 看大盤</b>：用 4 大權值股（台積電、聯發科、鴻海、廣達）平均漲跌當大盤基準，加上加權指數是否在月線、季線之上、漲停跌停家數，分成多頭／震盪／空頭。空頭只賣不買、持股降到 1/10；震盪買一檔賣一檔。<br>
 <b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
 <b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（連續處置 +5、明天出關 +10）；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
-<b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10（網頁上每條扣分前面都寫了分數）。大盤狀態不扣分，只決定能不能列買進候選；大盤只看加權指數與月線、季線的位置和漲跌停家數，4 大權值股只當參考（2026-12-11 起）。<br>
+<b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10（網頁上每條扣分前面都寫了分數）。大盤狀態不扣分，只決定能不能列買進候選（2026-12-11 起）。<br>
 <b>結論</b>：分數 ≥45、沒有排除條件，而且通過 v2 濾網（今天收漲停、連續漲停不超過 3 根、大盤多頭）→ 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
 <b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
@@ -985,7 +985,7 @@ def update_paper(evals, sdate):
     if BACK_ONCE and not any(r.get("id") == "back_ma60_once" for r in rc_):
         rc_.append(dict(id="back_ma60_once", date="2026-12-10", text="「剛站回季線」+6 分改成只在突破當天加（原本 3 天內都會加）"))
     if not OLD_RULES and not any(r.get("id") == "market_v2" for r in rc_):
-        rc_.append(dict(id="market_v2", date=str(sdate), text="大盤不再扣分（只擋買進候選）；大盤判斷改只看加權指數與月線、季線＋漲跌停家數，4 大權值股只當文字提醒"))
+        rc_.append(dict(id="market_v2", date=str(sdate), text="大盤狀態不再扣分（空頭 −10、震盪 −3 拿掉），只用濾網擋買進候選，避免罰兩次"))
     # 同一天重跑：移除今天建立的委託
     led["orders"] = [o for o in led["orders"] if o["d0"] != str(today)]
     if led.get("mom_last") == str(today):
@@ -1769,7 +1769,7 @@ def classify_market(w_avg, tx, tx20, tx60, lu, ld):
     if tx and tx60:
         score += 1 if tx >= tx60 else -1
         score += 1 if tx >= tx20 else -1
-    if OLD_RULES and w_avg is not None:
+    if WEIGHT_SCORE and w_avg is not None:
         if w_avg <= -3: score -= 2
         elif w_avg < -1: score -= 1
         elif w_avg > 1: score += 1
@@ -2211,7 +2211,11 @@ def main():
             global OLD_RULES
             if "old" in args[2:]:
                 OLD_RULES = True
-                log("（對照組：使用 2026-12-10 以前的大盤規則：大盤扣分＋4 大權值股計分）")
+                log("（對照組：使用 2026-12-10 以前的大盤扣分）")
+            if "noweight" in args[2:]:
+                global WEIGHT_SCORE
+                WEIGHT_SCORE = False
+                log("（對照組：大盤判斷不用 4 大權值股計分）")
             run_backtest(int(args[1]) if len(args) > 1 else 60)
             return
         if args and args[0] == "--site":

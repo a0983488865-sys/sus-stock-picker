@@ -771,7 +771,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
         nout = sum(1 for e in g if e.get("pre_out"))
         if nout:
             P.append("<p class='small'>每日清單原本只列「初選」內的股票（今天漲 5%% 以上、或成交值前 60、或處置股，而且成交量 300 張以上）。"
-                     "全市場評分達「%s」共 %d 檔，其中 %d 檔在初選內、%d 檔不在初選內；不在初選的已標「不在初選」並寫出原因，差異是初選條件造成的。</p>" % (key, len(g), len(g) - nout, nout, nout))
+                     "全市場評分達「%s」共 %d 檔，其中 %d 檔在初選內、%d 檔不在初選內；不在初選的已標「不在初選」並寫出原因，差異是初選條件造成的。</p>" % (key, len(g), len(g) - nout, nout))
         P.append("<table><tr><th>代號</th><th>名稱</th><th>收盤</th><th>漲跌</th><th>分數</th><th>重點</th><th>明天買點／停損</th></tr>")
         for e in g:
             I = e["I"]
@@ -2050,6 +2050,9 @@ def main():
         os.makedirs(OUT_DIR, exist_ok=True)
         with open(os.path.join(OUT_DIR, "錯誤紀錄.txt"), "w", encoding="utf-8") as f:
             f.write("\n".join(LOG))
+        if args and args[0] in ("--site", "--intraday"):
+            # 網站版出錯就讓 workflow 失敗，不要把不完整的網站部署上去（Pages 會保留上一版）
+            sys.exit(1)
     finally:
         try:
             os.makedirs(OUT_DIR, exist_ok=True)

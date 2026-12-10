@@ -768,6 +768,10 @@ def render(title, M, evals, extra_note="", mode="daily"):
             continue
         g.sort(key=lambda e: -e["score"])
         P.append("<h2>%s（%d 檔）</h2>" % (label, len(g)))
+        nout = sum(1 for e in g if e.get("pre_out"))
+        if nout:
+            P.append("<p class='small'>每日清單原本只列「初選」內的股票（今天漲 5%% 以上、或成交值前 60、或處置股，而且成交量 300 張以上）。"
+                     "全市場評分達「%s」共 %d 檔，其中 %d 檔在初選內、%d 檔不在初選內；不在初選的已標「不在初選」並寫出原因，差異是初選條件造成的。</p>" % (key, len(g), len(g) - nout, nout, nout))
         P.append("<table><tr><th>代號</th><th>名稱</th><th>收盤</th><th>漲跌</th><th>分數</th><th>重點</th><th>明天買點／停損</th></tr>")
         for e in g:
             I = e["I"]
@@ -775,6 +779,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
             key_txt = "".join("<span class='tag'>%s</span>" % h(t.split("（")[0]) for t in tags)
             if e["excl"]: key_txt += "".join("<span class='tag t-avoid'>%s</span>" % h(t.split("（")[0]) for t in e["excl"])
             if e["warns"]: key_txt += "".join("<span class='tag t-watch'>%s</span>" % h(t.split("：")[0].split("（")[0]) for t in e["warns"][:2])
+            if e.get("pre_out"): key_txt = "<span class='tag t-watch'>不在初選：%s</span>" % h(e["pre_out"]) + key_txt
             first_buy = h(e["buy"][0]) if e["buy"] else ""
             P.append("<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s<details><summary>完整判斷</summary>%s</details></td><td>%s<br><span class='small'>%s</span></td></tr>" % (
                 h(e["code"]), h(e["name"]), fmt(I["c"]), pct_html(I["pct"]), e["score"], key_txt, detail_html(e), first_buy,
@@ -1321,6 +1326,22 @@ def run_site(outdir, workers=4):
     # 每日清單只放初選條件內的股票（漲5%以上、成交值前60、處置股），和電腦版一致
     top_val = set(c for c in sorted(codes, key=lambda c: -snap[c]["val"])[:60])
     daily = [e for e in evals if (e["I"]["pct"] >= 5 or e["code"] in top_val or e["code"] in disp) and snap[e["code"]]["v"] >= 300000]
+    # 全市場評分達買進候選／觀察、但不在每日初選內的，也列進主表並註明沒過初選的原因（讓主表、執行紀錄、data.json 數字一致）
+    inday = set(e["code"] for e in daily)
+    for e in evals:
+        if e["verdict"] in ("買進候選", "觀察") and e["code"] not in inday:
+            why = []
+            if not (e["I"]["pct"] >= 5 or e["code"] in top_val or e["code"] in disp):
+                why += ["今天漲幅 %+.1f%% 不到 5%%" % e["I"]["pct"], "不是成交值前 60", "不是處置股"]
+            if snap[e["code"]]["v"] < 300000:
+                why.append("成交量 %d 張不到 300 張" % (int(snap[e["code"]]["v"] or 0) // 1000))
+            e["pre_out"] = "、".join(why)
+            daily.append(e)
+    for k_ in ("買進候選", "觀察"):
+        g_ = [e for e in daily if e["verdict"] == k_]
+        log("主表%s %d 檔（初選內 %d、初選外 %d）" % (k_, len(g_), sum(1 for e in g_ if not e.get("pre_out")), sum(1 for e in g_ if e.get("pre_out"))))
+    for e in daily:
+        if e.get("pre_out"): log("  初選外：%s %s %s %d分｜%s" % (e["code"], e["name"], e["verdict"], e["score"], e["pre_out"]))
     page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     keep_pages_files(outdir, ["intraday.html", "intraday.json"])

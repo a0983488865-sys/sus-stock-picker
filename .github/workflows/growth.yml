@@ -1,0 +1,29 @@
+name: 成長股研究
+on:
+  push:
+    branches: [claude/project-thread-9lt8j1]
+    paths: ["research/growth.py", ".github/workflows/growth.yml"]
+permissions:
+  contents: write
+jobs:
+  growth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 回測
+        env:
+          TZ: Asia/Taipei
+        run: python research/growth.py
+      - name: 存結果
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add research/out research/data || true
+          git commit -m "成長股研究結果" || true
+          git pull --rebase -q || true
+          git push || true

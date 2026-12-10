@@ -18,7 +18,7 @@ CACHE_DIR = os.path.join(HERE, "暫存資料")
 LOG = []
 BARS = {}
 ATH_STAT = dict(fetch=0, cache=0)
-BACK_ONCE = False   # 「剛站回季線」只算突破當天
+BACK_ONCE = True   # 「剛站回季線」只算突破當天
 DUMP = os.environ.get("SUS_DUMP") == "1"
 
 def log(msg):
@@ -1417,6 +1417,17 @@ def run_site(outdir, workers=4):
                 why.append("成交量 %d 張不到 300 張" % (int(snap[e["code"]]["v"] or 0) // 1000))
             e["pre_out"] = "、".join(why)
             daily.append(e)
+    # 與網站上同一天的上一版比較（驗證用：規則或程式改動後，哪些股票分數變了）
+    try:
+        oldj = http_json(PAGES_URL + "data.json", tries=2)
+        if isinstance(oldj, dict) and oldj.get("date") == str(sdate):
+            om = {x["code"]: x for x in oldj.get("stocks", [])}
+            chg = [(e, om[e["code"]]) for e in evals if e["code"] in om and (om[e["code"]]["s"] != e["score"] or om[e["code"]]["v"] != e["verdict"])]
+            log("與上一版比較：%d 檔分數或結論改變" % len(chg))
+            for e, o in chg[:60]:
+                log("  變動：%s %s %d→%d分 %s→%s%s" % (e["code"], e["name"], o["s"], e["score"], o["v"], e["verdict"], "（剛站回季線）" if any("站回季線" in r for r in o.get("r", [])) else ""))
+    except Exception as ex:
+        log("（與上一版比較失敗：%s）" % str(ex)[:60])
     aths = [round(e["I"].get("ath") or 0, 2) for e in evals]
     log("歷史最高檢核：%d 檔、總和 %.2f、有值 %d 檔（月K 新抓 %d、快取 %d）" % (len(aths), sum(aths), sum(1 for a in aths if a), ATH_STAT["fetch"], ATH_STAT["cache"]))
     for k_ in ("買進候選", "觀察"):

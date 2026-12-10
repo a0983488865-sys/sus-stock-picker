@@ -17,6 +17,8 @@ OUT_DIR = os.path.join(HERE, "報告")
 CACHE_DIR = os.path.join(HERE, "暫存資料")
 LOG = []
 BARS = {}
+ATH_STAT = dict(fetch=0, cache=0)
+BACK_ONCE = False   # 「剛站回季線」只算突破當天
 DUMP = os.environ.get("SUS_DUMP") == "1"
 
 def log(msg):
@@ -264,7 +266,8 @@ def fetch_history(code, mkt_hint=None):
             if len(bars) < 30:
                 raise RuntimeError("資料太少")
             # 歷史最高（月K，快取一天）
-            cf = os.path.join(CACHE_DIR, "ath_%s_%s.json" % (sym, datetime.date.today().isoformat()))
+            # 歷史最高只看「本月以前」的月K，整個月都不會變 → 快取以月份為單位（GitHub Actions 用 actions/cache 保存）
+            cf = os.path.join(CACHE_DIR, "ath_%s_%s.json" % (sym, datetime.date.today().strftime("%Y-%m")))
             ath = None
             if os.path.exists(cf):
                 try:
@@ -278,8 +281,11 @@ def fetch_history(code, mkt_hint=None):
                     this_month = datetime.date.today().replace(day=1)
                     ath = max([b["h"] for b in mb if b["d"] < this_month] or [0])
                     json.dump({"ath": ath}, open(cf, "w", encoding="utf-8"))
+                    ATH_STAT["fetch"] += 1
                 except Exception:
                     ath = None
+            else:
+                ATH_STAT["cache"] += 1
             for b in bars:
                 for k in ("o", "h", "l", "c"):
                     b[k] = round(b[k], 2)
@@ -414,12 +420,16 @@ def indicators(bars, ath_prior):
     I["above_ma60"] = I["ma60"] is not None and t["c"] >= I["ma60"]
     I["below_ma240"] = I["ma240"] is not None and t["c"] < I["ma240"]
     back = False
-    if I["ma60"] and len(closes) >= 64:
+    if not BACK_ONCE and I["ma60"] and len(closes) >= 64:
         for j in range(1, 4):
             m_prev = ma(closes[:-j], 60)
             if m_prev and closes[-j - 1] < m_prev:
                 back = True
         back = back and I["above_ma60"]
+    elif I["ma60"] and len(closes) >= 62:
+        # 只算「突破當天」：昨天收在季線下、今天站上季線（2026-12-10 起；之前是過去 3 天任一天在季線下都算，會連加三天）
+        m_prev = ma(closes[:-1], 60)
+        back = bool(m_prev and closes[-2] < m_prev and I["above_ma60"])
     I["back_ma60"] = back
     # 整數關卡
     I["lvl_above"] = level_above(t["c"])
@@ -937,28 +947,23 @@ def update_paper(evals, sdate):
         led = http_json(PAGES_URL + "paper.json", tries=2)
         if not isinstance(led, dict) or "orders" not in led:
             raise ValueError
+        log("模擬單帳本：從網站讀取（%d 筆）" % len(led["orders"]))
     except Exception:
-        led = {"orders": [], "start": str(sdate)}
-        log("模擬單：建立新帳本")
-    today = sdate
-    # 一次性補回：12/10 網站曾被部署成空白，模擬單帳本被重建，C 組 12/9 的換股紀錄遺失 → 依當天 log 補回
-    C_SEED = dict(id="restore-2026-12-09", d0="2026-12-09", codes=["2466", "4174", "8099", "2033", "6140", "6590", "6957", "6925", "2468", "6690"])
-    if led.get("seed_id") != C_SEED["id"] and str(led.get("start")) >= C_SEED["d0"]:
+        led = None
+        bp = os.path.join(HERE, "data", "paper.json")
         try:
-            d0 = datetime.date.fromisoformat(C_SEED["d0"]); names = {e["code"]: e["name"] for e in evals}
-            keep = [o for o in led["orders"] if o.get("mode") != "C"]
-            add = []
-            for code in C_SEED["codes"]:
-                bars = BARS.get(code) or []
-                k = next((i for i, b in enumerate(bars) if b["d"] == d0), None)
-                if k is None or k < 60: raise ValueError("缺 %s 的 %s 資料" % (code, d0))
-                add.append(dict(d0=C_SEED["d0"], code=code, name=names.get(code, code), ref=bars[k]["c"], lim=None,
-                                sc=round((bars[k]["c"] / bars[k - 60]["c"] - 1) * 100), st="pending", mode="C"))
-            led["orders"] = add + keep
-            led["start"] = C_SEED["d0"]; led["mom_last"] = C_SEED["d0"]; led.pop("mom_prev", None); led["seed_id"] = C_SEED["id"]
-            log("模擬單：已補回 C 組 %s 的 10 檔換股紀錄" % C_SEED["d0"])
+            with open(bp, encoding="utf-8") as f:
+                led = json.load(f)
+            if not isinstance(led, dict) or "orders" not in led:
+                raise ValueError("格式不對")
+            log("⚠ 模擬單帳本：網站讀不到，已從 repo 備份 data/paper.json 恢復（%d 筆）" % len(led["orders"]))
         except Exception as ex:
-            log("⚠ 模擬單 C 組補回失敗：%s" % ex)
+            led = {"orders": [], "start": str(sdate)}
+            log("⚠ 模擬單帳本：網站和 repo 備份都讀不到（%s），建立新帳本" % str(ex)[:60])
+    today = sdate
+    rc_ = led.setdefault("rule_changes", [])
+    if BACK_ONCE and not any(r.get("id") == "back_ma60_once" for r in rc_):
+        rc_.append(dict(id="back_ma60_once", date="2026-12-10", text="「剛站回季線」+6 分改成只在突破當天加（原本 3 天內都會加）"))
     # 同一天重跑：移除今天建立的委託
     led["orders"] = [o for o in led["orders"] if o["d0"] != str(today)]
     if led.get("mom_last") == str(today):
@@ -1280,6 +1285,38 @@ el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（
 
 CORE_STATE = {}
 
+def long_0050_stats(start=datetime.date(2014, 1, 1)):
+    """用 Yahoo 0050.TW 日K「還原收盤」（含配息）實際計算：長抱 vs 跌破 200 日線轉現金。
+    2014 以前 Yahoo 的 0050 資料有錯（價格不連續），所以從 2014 起算。"""
+    j = http_json(YAHOO.format(h=1, sym="0050.TW", rng="max", itv="1d"), tries=2)
+    res = j["chart"]["result"][0]
+    ts = res.get("timestamp") or []
+    adj = ((res["indicators"].get("adjclose") or [{}])[0].get("adjclose")) or res["indicators"]["quote"][0]["close"]
+    tz8 = datetime.timezone(datetime.timedelta(hours=8))
+    rows = [(datetime.datetime.fromtimestamp(t, tz=tz8).date(), a) for t, a in zip(ts, adj) if a]
+    rows = [r for r in rows if r[0] >= start - datetime.timedelta(days=320)]
+    px = [a for _, a in rows]; ds = [d for d, _ in rows]
+    k0 = next(i for i, d in enumerate(ds) if d >= start and i >= 200)
+    cost = 0.001425 * 2 + 0.001   # 一買一賣手續費 + 0050 證交稅 0.1%
+    hold = [1.0]; sw = [1.0]; inm = True; switches = 0
+    for i in range(k0 + 1, len(px)):
+        r = px[i] / px[i - 1]
+        hold.append(hold[-1] * r)
+        sw.append(sw[-1] * (r if inm else 1.0))
+        m200 = sum(px[i - 199:i + 1]) / 200
+        want = px[i] >= m200          # 收盤決定，當天收盤成交
+        if want != inm:
+            inm = want; switches += 1; sw[-1] *= (1 - cost / 2)
+    yrs = (ds[-1] - ds[k0]).days / 365.25
+    def mdd(v):
+        pk, m = v[0], 0.0
+        for x in v:
+            pk = max(pk, x); m = min(m, x / pk - 1)
+        return m * 100
+    return dict(d0=str(ds[k0]), d1=str(ds[-1]), n=len(px) - k0, yrs=round(yrs, 1),
+                hold_cagr=(hold[-1] ** (1 / yrs) - 1) * 100, hold_mdd=mdd(hold),
+                sw_cagr=(sw[-1] ** (1 / yrs) - 1) * 100, sw_mdd=mdd(sw), switches=switches)
+
 def core_html(M, led):
     """0050 核心 + 短線衛星 配置建議"""
     h = html.escape
@@ -1304,14 +1341,26 @@ def core_html(M, led):
         sat = "減量：最多動用衛星資金的 1/3，只做最強的漲停股。"
     else:
         sat = "放現金：大盤偏空，衛星不出手。"
+    try:
+        L = long_0050_stats()
+        log("0050 長期計算：%s~%s n=%d 長抱年化 %.1f%% 最大跌幅 %.1f%%｜200日線版 年化 %.1f%% 最大跌幅 %.1f%% 換手 %d 次" % (
+            L["d0"], L["d1"], L["n"], L["hold_cagr"], L["hold_mdd"], L["sw_cagr"], L["sw_mdd"], L["switches"]))
+        cmp_ = "（實際計算 %s~%s：這樣做年化 %.1f%%、最大跌幅 %.0f%%；一直長抱年化 %.1f%%、最大跌幅 %.0f%%。）" % (
+            L["d0"][:7], L["d1"][:7], L["sw_cagr"], L["sw_mdd"], L["hold_cagr"], L["hold_mdd"])
+        foot = ("0050 長期數字由程式每天實際計算：資料來源 Yahoo 0050.TW 日K 還原收盤價（含配息），期間 %s ~ %s，共 %d 個交易日（約 %.1f 年）；"
+                "200 日線版＝收盤跌破 200 日線當天收盤賣、站回當天收盤買，含手續費與證交稅，現金不計利息。2014 年以前 Yahoo 資料有誤所以不採用；過去績效不代表未來。") % (
+                L["d0"], L["d1"], L["n"], L["yrs"])
+    except Exception as ex:
+        log("⚠ 0050 長期計算失敗：%s" % str(ex)[:80])
+        cmp_ = ""; foot = "0050 長期數字暫時算不出來（資料讀取失敗），先不顯示。"
     core = ("0050 在 200 日線之上，長期趨勢偏多，核心照常長抱。" if above else
-            "0050 跌破 200 日線，長期趨勢轉弱。仍建議長抱為主；如果怕大跌，可把核心暫時轉成現金，等站回 200 日線再買回（研究：這樣年化報酬約少 0.5%，但最大跌幅從約 -65% 降到約 -29%）。")
+            "0050 跌破 200 日線，長期趨勢轉弱。仍建議長抱為主；如果怕大跌，可把核心暫時轉成現金，等站回 200 日線再買回。" + cmp_)
     return ("<h2>資金配置（0050 核心 + 短線衛星）</h2><div class='card'><div class='mk'>"
             "<div>0050 收盤<br><span class='big'>%s</span></div><div>200 日均線<br><span class='big'>%s</span></div>"
             "<div>長期趨勢<br><span class='big %s'>%s</span></div></div>"
             "<p><b>核心 70%%：0050 長抱。</b>%s</p><p><b>衛星 30%%：短線。</b>%s</p>"
-            "<p class='small'>依長期回測（1998~2026）：只買 0050 年化約 9.9%%；建議配置是 70%% 0050 + 30%% 短線衛星，每季再平衡一次回到 7:3。</p></div>") % (
-        fmt(p), fmt(m200), "up" if above else "dn", "偏多（200日線上）" if above else "轉弱（200日線下）", h(core), h(sat))
+            "<p class='small'>%s建議配置是 70%% 0050 + 30%% 短線衛星，每季再平衡一次回到 7:3。</p></div>") % (
+        fmt(p), fmt(m200), "up" if above else "dn", "偏多（200日線上）" if above else "轉弱（200日線下）", h(core), h(sat), h(foot))
 
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
@@ -1355,6 +1404,8 @@ def run_site(outdir, workers=4):
                 why.append("成交量 %d 張不到 300 張" % (int(snap[e["code"]]["v"] or 0) // 1000))
             e["pre_out"] = "、".join(why)
             daily.append(e)
+    aths = [round(e["I"].get("ath") or 0, 2) for e in evals]
+    log("歷史最高檢核：%d 檔、總和 %.2f、有值 %d 檔（月K 新抓 %d、快取 %d）" % (len(aths), sum(aths), sum(1 for a in aths if a), ATH_STAT["fetch"], ATH_STAT["cache"]))
     for k_ in ("買進候選", "觀察"):
         g_ = [e for e in daily if e["verdict"] == k_]
         log("主表%s %d 檔（初選內 %d、初選外 %d）" % (k_, len(g_), sum(1 for e in g_ if not e.get("pre_out")), sum(1 for e in g_ if e.get("pre_out"))))
@@ -1608,6 +1659,16 @@ def run_intraday(outdir):
     late = now > "13:25"
     if late:
         log("（現在 %s 已過 13:25：本次結果不列入模擬單）" % now)
+        # 今天已經有 13:25 前產生的盤中版 → 保留它（裡面有要記入模擬單的尾盤候選），不要被收盤後的結果蓋掉
+        try:
+            prev = http_json(PAGES_URL + "intraday.json", tries=2)
+            if isinstance(prev, dict) and prev.get("date") == str(ldate) and not prev.get("late"):
+                keep_pages_files(outdir, ["intraday.html", "intraday.json"])
+                if os.path.exists(os.path.join(outdir, "intraday.json")) and os.path.exists(os.path.join(outdir, "intraday.html")):
+                    log("今天 %s 已有盤中版，保留原本的清單，不覆蓋" % prev.get("time"))
+                    return
+        except Exception as ex:
+            log("（讀取今天的盤中版失敗：%s）" % str(ex)[:60])
     note = ("<b>盤中尾盤版（資料時間 %s %s）</b><br>這是盤中價格算出的清單，<b>不是收盤價</b>。用法（書中尾盤隔日沖）："
             "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
             + bt_cand_note().replace("%", "%%") + "請先用 3 成資金或零股。"

@@ -1,9 +1,13 @@
 name: 盤中尾盤版
 on:
-  # 由 Claude 排程準時觸發（12:22、13:02）；GitHub 自己的排程延遲太嚴重，已停用
+  # 主要由 Claude 排程準時觸發（12:22、13:02）；GitHub 自己的排程當備援（常會延遲）
+  schedule:
+    - cron: "22 4 * * 1-5"   # 台灣時間 12:22
+    - cron: "2 5 * * 1-5"    # 台灣時間 13:02
   workflow_dispatch: {}
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -13,20 +17,51 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      skip: ${{ steps.guard.outputs.skip }}
     steps:
+      - name: 備援排程防重複
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip=false
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            now=$(TZ=Asia/Taipei date +%H%M)
+            if [ $((10#$now)) -ge 1320 ]; then skip=true; echo "GitHub 排程延遲到 $now，太晚了，略過"; fi
+            since=$(date -u -d '-15 min' +%Y-%m-%dT%H:%M:%SZ)
+            n=$(gh api "repos/${{ github.repository }}/actions/workflows/intraday.yml/runs?per_page=10" --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }}) | select(.created_at > \"$since\") | select(.conclusion == null or .conclusion == \"success\")] | length")
+            if [ "$n" != "0" ]; then skip=true; echo "15 分鐘內已經有盤中版在跑或跑過（外部觸發），略過"; fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.skip != 'true'
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.12"
+      - id: m
+        if: steps.guard.outputs.skip != 'true'
+        run: echo "month=$(TZ=Asia/Taipei date +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: 歷史最高價快取（以月為單位）
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: 暫存資料
+          key: ath-${{ steps.m.outputs.month }}-${{ github.run_id }}
+          restore-keys: ath-${{ steps.m.outputs.month }}-
       - name: 計算選股
+        if: steps.guard.outputs.skip != 'true'
         env:
           TZ: Asia/Taipei
         run: python sus_model.py --intraday site
       - uses: actions/upload-pages-artifact@v3
+        if: steps.guard.outputs.skip != 'true'
         with:
           path: site
   deploy:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

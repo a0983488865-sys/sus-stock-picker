@@ -1193,6 +1193,11 @@ render();
 </script>
 """
 
+RERUN_URL = "https://github.com/a0983488865-sys/sus-stock-picker/issues/new?title=%E9%87%8D%E8%B7%91%E6%B8%85%E5%96%AE&body=%E7%9B%B4%E6%8E%A5%E6%8C%89%E4%B8%8B%E6%96%B9%E7%B6%A0%E8%89%B2%E6%8C%89%E9%88%95%E9%80%81%E5%87%BA%E5%8D%B3%E5%8F%AF%E3%80%82"
+RERUN_HTML = ("<div class='card'>🔄 清單沒更新？按 <a href='" + RERUN_URL + "' target='_blank' style='display:inline-block;padding:6px 14px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none'>重跑清單</a>"
+              "　（需登入 GitHub 帳號，開啟後按綠色「Create」送出；約 6 分鐘後重新整理本頁。"
+              "9:00~13:25 重跑盤中尾盤版，13:35 以後重跑每日清單；10 分鐘內重複按不會再跑。）</div>")
+
 STALE_HTML = """
 <div id='stale' class='card' style='display:none;border:2px solid #d0021b'></div>
 <script>
@@ -1203,7 +1208,7 @@ let last=new Date(t); if(t.getHours()<17) last.setDate(last.getDate()-1);
 while(last.getDay()===0||last.getDay()===6) last.setDate(last.getDate()-1);
 const ld=last.getFullYear()+'-'+String(last.getMonth()+1).padStart(2,'0')+'-'+String(last.getDate()).padStart(2,'0');
 if(DD<ld){const el=document.getElementById('stale'); el.style.display='block';
-el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（遇到國定假日休市則屬正常）。手動更新：用手機打開 <a href="https://github.com/a0983488865-sys/Sus-Stock-Picker/actions/workflows/daily.yml">這個 GitHub 頁面</a>（需登入），按右邊「Run workflow」→ 再按綠色「Run workflow」，約 6 分鐘後重新整理本頁。';}
+el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（遇到國定假日休市則屬正常）。手動更新：按下方藍色「重跑清單」。';}
 }
 </script>
 """
@@ -1343,7 +1348,7 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 配置通知失敗：%s" % ex)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
-    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div><h2>大盤判斷</h2>", 1)
+    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日中午約 12:40 會有<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
@@ -1519,7 +1524,7 @@ def run_intraday(outdir):
     note = ("<b>盤中尾盤版（資料時間 %s %s）</b><br>這是盤中價格算出的清單，<b>不是收盤價</b>。用法（書中尾盤隔日沖）："
             "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
             "回測：這種買法勝率約 73%%、平均每筆 +3%%（扣成本），但仍有約 3%% 隔天跌停，請先用 3 成資金或零股。"
-            "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now)
+            "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now) + "</div>" + RERUN_HTML + "<div>"
     page = render("小誠誠短線選股模型 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:

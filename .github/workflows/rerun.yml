@@ -1,0 +1,41 @@
+name: 網頁重跑按鍵
+# 網頁上的「重跑清單」按鍵會開一張標題含「重跑」的 issue，這裡收到後依時間觸發盤中版或每日清單。
+on:
+  issues:
+    types: [opened]
+permissions:
+  actions: write
+  issues: write
+concurrency:
+  group: rerun
+  cancel-in-progress: false
+jobs:
+  rerun:
+    if: contains(github.event.issue.title, '重跑')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+      N: ${{ github.event.issue.number }}
+    steps:
+      - name: 判斷並觸發
+        run: |
+          set -e
+          say() { gh api -X POST repos/$R/issues/$N/comments -f body="$1" >/dev/null; gh api -X PATCH repos/$R/issues/$N -f state=closed >/dev/null; }
+          now=$(TZ=Asia/Taipei date +%H%M); dow=$(TZ=Asia/Taipei date +%u)
+          now=$((10#$now))
+          if [ $dow -le 5 ] && [ $now -ge 900 ] && [ $now -lt 1325 ]; then
+            wf=intraday.yml; name="盤中尾盤版"
+          elif [ $dow -le 5 ] && [ $now -ge 1325 ] && [ $now -lt 1335 ]; then
+            say "現在 13:25~13:35 正在收盤，資料還沒定，請 13:35 以後再按一次。"; exit 0
+          else
+            wf=daily.yml; name="每日清單"
+          fi
+          since=$(date -u -d '-10 min' +%Y-%m-%dT%H:%M:%SZ)
+          busy=$(gh api "repos/$R/actions/workflows/$wf/runs?per_page=5" --jq "[.workflow_runs[] | select(.status!=\"completed\" or .created_at>\"$since\")] | length")
+          if [ "$busy" != "0" ]; then
+            say "「$name」10 分鐘內已經跑過或正在跑，不用重按。約 6 分鐘後重新整理網頁就好。"; exit 0
+          fi
+          gh api -X POST repos/$R/actions/workflows/$wf/dispatches -f ref=main
+          say "已開始重跑「$name」，大約 6 分鐘後重新整理網頁。"

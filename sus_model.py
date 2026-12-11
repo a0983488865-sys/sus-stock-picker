@@ -19,6 +19,10 @@ LOG = []
 BARS = {}
 ATH_STAT = dict(fetch=0, cache=0)
 BACK_ONCE = True
+# 衛星資金（短線）依大盤調整：多頭全量、震盪一半（只做被大盤濾網擋下的最強漲停股）、空頭不買
+SAT_CAP = 36000          # 衛星資金（總資金約 12 萬的 30%）
+SAT_POS = {"多頭": 12000, "震盪": 6000, "空頭": 0}   # 每檔金額
+SAT_MAXN = 3             # 每天最多幾檔
 OLD_RULES = False   # True＝2026-12-10 以前的大盤扣分（空頭 −10、震盪 −3），只給回測對照用
 WEIGHT_SCORE = True # 4 大權值股平均計入大盤判斷（書中規則）。12/11 回測：拿掉後候選勝率持平、平均 −0.08%、隔天跌停 2%→3%，所以保留   # 「剛站回季線」只算突破當天
 DUMP = os.environ.get("SUS_DUMP") == "1"
@@ -791,6 +795,12 @@ def render(title, M, evals, extra_note="", mode="daily"):
         P.append("</div>")
     if extra_note:
         P.append("<div class='card'>%s</div>" % extra_note)
+    rd = sorted([e for e in evals if e.get("reduce")], key=lambda e: -e["score"])
+    if rd:
+        P.append("<h2>震盪減量名單（%d 檔）</h2><div class='card'><p>今天大盤震盪，模型不列買進候選；下面這些是<b>只被大盤濾網擋下</b>的最強漲停股（其他條件都符合買進候選）。"
+                 "回測：震盪時這類股票尾盤買勝率約 69%%、平均每筆 +2.3%%，但隔天跌停機率約 6%%（多頭的 2~3 倍），所以只用一半金額：每檔約 %s 元、最多 %d 檔。"
+                 "模擬單會另外記成「A 震盪減量」組。</p><p>%s</p></div>" % (
+            len(rd), format(SAT_POS["震盪"], ","), SAT_MAXN, "、".join("<b>%s %s</b>（%d 分%s）" % (h(e["code"]), h(e["name"]), e["score"], "，漲停鎖死可能買不到" if e.get("lu_lock") else "") for e in rd[:10])))
     groups = [("買進候選", "買進候選（符合書中強勢條件）"), ("觀察", "觀察名單（有條件但還差一點）"), ("避開", "避開（符合書中不買條件）"), ("不符合", "不符合")]
     for key, label in groups:
         g = [e for e in evals if e["verdict"] == key]
@@ -1008,6 +1018,16 @@ def update_paper(evals, sdate):
                     led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
                                               sc=x["s"], st="filled", buy=tb["c"], mode="A", lock=bool(x.get("lock"))))
             log("模擬單：記錄尾盤版 %d 檔" % len(intra.get("picks", [])))
+            for x in intra.get("picks_r", []):
+                bars = BARS.get(x["code"])
+                if bars and bars[-1]["d"] == today:
+                    tb = bars[-1]
+                    locked = len(bars) >= 2 and is_limit_up(bars[-2]["c"], tb) and tb["l"] >= tb["c"] - 1e-6
+                    o_ = dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None, sc=x["s"], mode="AR", lock=bool(x.get("lock")))
+                    o_.update(st="unfilled", note="一字鎖死買不到") if locked else o_.update(st="filled", buy=tb["c"])
+                    led["orders"].append(o_)
+            if intra.get("picks_r"):
+                log("模擬單：記錄震盪減量 %d 檔" % len(intra["picks_r"]))
         else:
             log("模擬單：尾盤版資料日期 %s 與今天 %s 不同，略過" % (intra.get("date"), today))
     except Exception as ex:
@@ -1022,7 +1042,7 @@ def update_paper(evals, sdate):
             except Exception:
                 continue
         d0 = datetime.date.fromisoformat(o["d0"])
-        b1 = next_bar(bars, d0) if o.get("mode") != "A" else next((b for b in bars if b["d"] == d0), None)
+        b1 = next_bar(bars, d0) if o.get("mode") not in ("A", "AR") else next((b for b in bars if b["d"] == d0), None)
         if not b1 or b1["d"] > today:
             continue
         if o["st"] == "pending":
@@ -1088,7 +1108,7 @@ def update_paper(evals, sdate):
         return dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
                     tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
-    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C")
+    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR")
     # A 組分開統計：中午清單當下「漲停鎖死（委賣 0）」vs 沒鎖死（2026-12-11 起才有這個欄位）
     for key, flag in (("summaryA_lock", True), ("summaryA_open", False)):
         cl_ = [o for o in led["orders"] if o.get("mode") == "A" and o["st"] == "closed" and "lock" in o and bool(o["lock"]) == flag]
@@ -1103,7 +1123,7 @@ def update_paper(evals, sdate):
             log("0050 同期：%s → %s %+.2f%%" % (b0["d"], eb[-1]["d"], led["etf"]["ret"]))
     except Exception as ex:
         log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
-    for k, S in (("尾盤版A", led["summaryA"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"])):
+    for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
     return led
 
@@ -1128,6 +1148,9 @@ def paper_html(led):
     P.append("<p class='small'>A 依中午清單當下是否「漲停鎖死（委賣 0）」分開看（12/11 起記錄）：鎖死 %s；沒鎖死 %s。鎖死的實際排隊可能買不到，成績要打折看。</p>" % (
         ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (L1["n"], L1["win"] * 100 / L1["n"], L1["avg"])) if L1.get("n") else "還沒有資料",
         ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (L0["n"], L0["win"] * 100 / L0["n"], L0["avg"])) if L0.get("n") else "還沒有資料"))
+    SR = led.get("summaryAR") or {}
+    P.append("<p><b>A 震盪減量</b>（12/11 起）：大盤震盪時，只被大盤濾網擋下的最強漲停股，一樣當天收盤買、隔天賣，實際操作用一半金額。%s</p>" % (
+        ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%" % (SR["n"], SR["win"] * 100 / SR["n"], SR["avg"], SR["tot"])) if SR.get("n") else "還沒有結算的單。"))
     P.append("<p><b>B 收盤後版</b>：</p>")
     if S.get("n"):
         P.append("<div class='mk'><div>已結算<br><span class='big'>%d 筆</span></div><div>勝率<br><span class='big'>%.0f%%</span></div><div>平均每筆<br><span class='big'>%s</span></div><div>累積（每筆同金額）<br><span class='big'>%s</span></div><div>成交率<br><span class='big'>%.0f%%</span></div></div>" % (
@@ -1164,6 +1187,13 @@ def paper_html(led):
     return "".join(P)
 
 # ---------------------------------------------------------------- 網站版（GitHub Actions 每天跑，手機看）
+def mark_reduce(evals, M):
+    """震盪時，只被「大盤不是多頭」濾網擋下的最強漲停股 → 可減量買（每檔 SAT_POS['震盪']）"""
+    for e in evals:
+        mf = [w_ for w_ in e["warns"] if w_.startswith("濾網：")]
+        e["reduce"] = bool(M.get("state") == "震盪" and e["verdict"] == "觀察" and mf and all("大盤不是多頭" in w_ for w_ in mf))
+    return [e for e in evals if e.get("reduce")]
+
 def eval_to_dict(e):
     I = e["I"]
     return dict(code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2),
@@ -1376,14 +1406,17 @@ def core_html(M, led):
     st = M.get("state")
     CORE_STATE.update(core="above" if above else "below", p=p, m200=m200)
     CORE_STATE["sat"] = "cash" if (not ok or st not in ("多頭", "震盪")) else ("go" if st == "多頭" else "reduce")
+    plan = ("依大盤調整（衛星約 %s 元）：多頭每檔 %s 元、最多 %d 檔（買進候選）；震盪每檔 %s 元、最多 %d 檔（只做「震盪減量名單」）；空頭不買、放現金。"
+            % (format(SAT_CAP, ","), format(SAT_POS["多頭"], ","), SAT_MAXN, format(SAT_POS["震盪"], ","), SAT_MAXN))
+    today_amt = SAT_POS.get(st, 0)
     if not ok:
-        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，目前 %d 筆），最多用零股試單。" % n
+        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，目前 %d 筆），最多用零股試單。達標後：%s" % (n, plan)
     elif st == "多頭":
-        sat = "可以出手：用這 3 成資金做尾盤隔日沖（每次只用其中一部分，分散多檔）。"
+        sat = "今天大盤多頭：可以出手，每檔約 %s 元、最多 %d 檔，買「買進候選」做尾盤隔日沖。%s" % (format(today_amt, ","), SAT_MAXN, plan)
     elif st == "震盪":
-        sat = "減量：最多動用衛星資金的 1/3，只做最強的漲停股。"
+        sat = "今天大盤震盪：減量，每檔約 %s 元、最多 %d 檔，只做「震盪減量名單」。%s" % (format(today_amt, ","), SAT_MAXN, plan)
     else:
-        sat = "放現金：大盤偏空，衛星不出手。"
+        sat = "今天大盤空頭：衛星不出手，放現金。%s" % plan
     try:
         L = long_0050_stats()
         log("0050 長期計算：%s~%s n=%d 長抱年化 %.1f%% 最大跌幅 %.1f%%｜200日線版 年化 %.1f%% 最大跌幅 %.1f%% 換手 %d 次" % (
@@ -1472,6 +1505,7 @@ def run_site(outdir, workers=4):
         log("主表%s %d 檔（初選內 %d、初選外 %d）" % (k_, len(g_), sum(1 for e in g_ if not e.get("pre_out")), sum(1 for e in g_ if e.get("pre_out"))))
     for e in daily:
         if e.get("pre_out"): log("  初選外：%s %s %s %d分｜%s" % (e["code"], e["name"], e["verdict"], e["score"], e["pre_out"]))
+    mark_reduce(daily, M)
     page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     keep_pages_files(outdir, ["intraday.html", "intraday.json"])
@@ -1526,7 +1560,7 @@ def run_site(outdir, workers=4):
         mk["core"] = CORE_STATE.get("core"); mk["sat"] = CORE_STATE.get("sat"); mk["gen"] = GEN
         with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
             json.dump(mk, f, ensure_ascii=False)
-        SATN = {"cash": "放現金", "go": "可以出手（尾盤隔日沖）", "reduce": "減量（只用衛星資金 1/3）"}
+        SATN = {"cash": "放現金", "go": "可以出手（尾盤隔日沖）", "reduce": "減量（每檔約 6,000 元，只做震盪減量名單）"}
         if mk.get("prev_core") and mk["core"] and mk["core"] != mk["prev_core"]:
             if mk["core"] == "below":
                 log("ALERT date=%s 0050 跌破 200 日線（收 %s、均線 %s）：核心可考慮暫時轉現金，等站回再買回" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
@@ -1732,6 +1766,9 @@ def run_intraday(outdir):
         if e["lu_lock"] and e["verdict"] in ("買進候選", "觀察"):
             e["warns"].insert(0, "漲停鎖死（委賣 0）：尾盤排隊可能買不到")
     log("尾盤候選 %d 檔（其中漲停鎖死 %d 檔）、觀察 %d 檔" % (len(picks), sum(e["lu_lock"] for e in picks), sum(e["verdict"] == "觀察" for e in evals)))
+    picks_r = sorted(mark_reduce(evals, M), key=lambda e: -e["score"])
+    if picks_r:
+        log("震盪減量名單 %d 檔：%s" % (len(picks_r), "、".join("%s %s %d分" % (e["code"], e["name"], e["score"]) for e in picks_r[:10])))
     for e in sorted(picks, key=lambda e: -e["score"]):
         log("  %s %s %d分 現價%s %+.1f%%" % (e["code"], e["name"], e["score"], fmt(e["I"]["c"]), e["I"]["pct"]))
     now = datetime.datetime.now().strftime("%H:%M")
@@ -1759,7 +1796,8 @@ def run_intraday(outdir):
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "intraday.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks]),
+        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks],
+                       picks_r=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks_r[:SAT_MAXN]]),
                   f, ensure_ascii=False)
     log("尾盤版已輸出")
 

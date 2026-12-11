@@ -1620,13 +1620,30 @@ def fetch_live(base):
     codes = [(c, s["mkt"]) for c, s in base.items() if is_stock(c)]
     live = {}
     date = None
-    for k in range(0, len(codes), 80):
-        chunk = codes[k:k + 80]
-        q = "|".join(("tse_%s.tw" if mk == "TW" else "otc_%s.tw") % c for c, mk in chunk)
-        try:
-            j = http_json(MIS.format(q=q, t=int(time.time() * 1000)), tries=3)
-        except Exception as e:
-            log("⚠ 即時行情批次失敗：%s" % str(e)[:80]); continue
+    chunks = [codes[k:k + 80] for k in range(0, len(codes), 80)]
+    failed = []
+    rounds = 0
+    while chunks and rounds < 3:
+        rounds += 1
+        if rounds > 1:
+            log("即時行情：第 %d 次補抓失敗的 %d 批" % (rounds, len(chunks)))
+            time.sleep(3)
+        for chunk in chunks:
+            q = "|".join(("tse_%s.tw" if mk == "TW" else "otc_%s.tw") % c for c, mk in chunk)
+            try:
+                j = http_json(MIS.format(q=q, t=int(time.time() * 1000)), tries=3)
+            except Exception as e:
+                log("⚠ 即時行情批次失敗：%s" % str(e)[:80]); failed.append(chunk); continue
+            _mis_rows(j, base, live)
+            time.sleep(0.4)
+        chunks, failed = failed, []
+    if chunks:
+        log("⚠ 即時行情：仍有 %d 批（約 %d 檔）抓不到" % (len(chunks), sum(len(c) for c in chunks)))
+    date = max([x["date"] for x in live.values() if x.get("date")] or [None])
+    return _live_done(live, date)
+
+def _mis_rows(j, base, live):
+    if True:
         for r in j.get("msgArray", []):
             code = r.get("c"); y = num(r.get("y")); z = num(r.get("z"))
             if z is None:  # 最近一筆沒有成交價，用最佳買價
@@ -1635,7 +1652,6 @@ def fetch_live(base):
             if not code or not y or not z:
                 continue
             d = roc_to_date(r.get("d"))
-            date = date or d
             live[code] = dict(code=code, name=r.get("n", code), mkt=base[code]["mkt"], o=num(r.get("o")) or z, h=num(r.get("h")) or z,
                               l=num(r.get("l")) or z, c=z, chg=z - y, v=(num(r.get("v")) or 0) * 1000, val=z * (num(r.get("v")) or 0) * 1000,
                               date=d, prev=y, pct=(z / y - 1) * 100)
@@ -1645,7 +1661,8 @@ def fetch_live(base):
             bids = [num(x) for x in str(r.get("b") or "").split("_") if num(x)]
             live[code].update(u=u_, w=w_, ask1=asks[0] if asks else None, bid1=bids[0] if bids else None,
                               lu_lock=bool(u_ and bids and abs(bids[0] - u_) < 1e-6 and not asks))
-        time.sleep(0.4)
+
+def _live_done(live, date):
     log("即時行情：%d 檔（%s %s）" % (len(live), date, time.strftime("%H:%M")))
     # 漲跌停價核對：程式算的 vs 交易所公布的
     chk = [(c_, x) for c_, x in live.items() if x.get("u") and x.get("w") and x.get("prev") and is_stock(c_)]

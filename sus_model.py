@@ -1446,6 +1446,9 @@ def run_site(outdir, workers=4):
         raise SystemExit("抓不到當日行情")
     disp = fetch_disposal()
     M = market_state(snap)
+    log("大盤判斷依據：加權 %s（資料日 %s）月線 %s 季線 %s｜4 大權值股平均 %s｜漲停 %d 跌停 %d → %s" % (
+        fmt(M.get("taiex")), M.get("taiex_date"), fmt(M.get("taiex_ma20")), fmt(M.get("taiex_ma60")),
+        ("%+.2f%%" % M["w_avg"]) if M.get("w_avg") is not None else "-", M.get("n_lu", 0), M.get("n_ld", 0), M.get("state")))
     M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     codes = [c for c, s in snap.items() if is_stock(c) and (s["v"] or 0) >= 50000 and (s["c"] or 0) > 0]
     log("全市場 %d 檔" % len(codes))
@@ -1789,7 +1792,9 @@ def run_intraday(outdir):
     for e in sorted(picks, key=lambda e: -e["score"]):
         log("  %s %s %d分 現價%s %+.1f%%" % (e["code"], e["name"], e["score"], fmt(e["I"]["c"]), e["I"]["pct"]))
     now = datetime.datetime.now().strftime("%H:%M")
-    late = now > "13:25"
+    tw_today = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
+    # 只有「當天交易時段 9:00~13:25」產生的才算數；收盤後、半夜或週末延遲跑出來的都當成太晚（不列入模擬單）
+    late = now > "13:25" or now < "09:00" or str(ldate) != str(tw_today)
     if late:
         log("（現在 %s 已過 13:25：本次結果不列入模擬單）" % now)
         # 今天已經有 13:25 前產生的盤中版 → 保留它（裡面有要記入模擬單的尾盤候選），不要被收盤後的結果蓋掉

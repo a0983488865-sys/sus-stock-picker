@@ -331,6 +331,9 @@ def merge_today(bars, s):
     """若 Yahoo 還沒更新今天，就把官方當日行情接上去"""
     if not s or not s.get("c") or not s.get("date"):
         return bars
+    if bars and bars[-1]["d"] > s["date"]:
+        # 盤中跑「前一天收盤」清單時，Yahoo 已有今天的盤中K → 切掉，個股價格和清單日期一致
+        bars = [b for b in bars if b["d"] <= s["date"]]
     if bars and bars[-1]["d"] >= s["date"]:
         # 以官方收盤校正
         if bars[-1]["d"] == s["date"]:

@@ -1247,7 +1247,7 @@ HOLD_HTML = """
 <details><summary>換手機／備份：匯出或匯入持股</summary>
 <textarea id='hio' rows='3' style='width:100%;font-size:14px'></textarea>
 <button id='hexp'>匯出到上面框框</button> <button id='himp'>從框框匯入</button></details>
-<p class='small'>依書中規則提示：成本 -10% 停損、跌停必賣、連續漲停打開要拔檔、從近期高點回落 11% 賣 8 成、+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）、接近整數關卡先賣；帳戶整體賺錢才加碼，賠錢時買一檔就要先賣一檔（賣最弱的）。價格是最近一次收盤。</p>
+<p class='small'>依書中規則提示：成本 -10% 停損、跌停必賣、連續漲停打開要拔檔、從近期高點回落 11% 賣 8 成、+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）、接近整數關卡先賣；帳戶整體賺錢才加碼，賠錢時買一檔就要先賣一檔（賣最弱的）。</p>
 </div>
 <script>
 {
@@ -1287,6 +1287,7 @@ function render(){
   sum+= pnl>=0 ? '帳戶有獲利：可以加碼新的強勢股。' : '帳戶虧損：先不要增加持股，要買新股就先賣一檔'+(weakest?'（最弱的是 '+esc(weakest.h.code)+'）':'')+'。';
   if(D.market&&D.market.state==='空頭') sum+='<br><span class="ex">大盤偏空：只賣不買，持股降到 1/10。</span>';
   sum+='</p>';
+  sum+='<p class="small">價格時間：'+esc(PT)+'（盤中每天約 12:30、13:10 更新，收盤後約 16:40 更新）</p>';
   box.innerHTML=sum+'<table><tr><th>股票</th><th>買價</th><th>現價</th><th>損益</th><th>建議</th><th></th></tr>'+rows.map(x=>x.html).join('')+'</table>';
 }
 document.getElementById('hadd').addEventListener('click',()=>{
@@ -1299,7 +1300,11 @@ function alertBox(t){document.getElementById('hlist').insertAdjacentHTML('afterb
 document.getElementById('hlist').addEventListener('click',e=>{const b=e.target.closest('[data-del]'); if(b){H.splice(+b.dataset.del,1); save(); render();}});
 document.getElementById('hexp').addEventListener('click',()=>{document.getElementById('hio').value=JSON.stringify(H)});
 document.getElementById('himp').addEventListener('click',()=>{try{const x=JSON.parse(document.getElementById('hio').value); if(Array.isArray(x)){H=x;save();render();}}catch(e){alertBox('匯入格式不對')}});
-fetch('data.json').then(r=>r.json()).then(j=>{D=j; j.stocks.forEach(s=>MAP[s.code]=s); render();}).catch(()=>{document.getElementById('hlist').textContent='價格資料載入失敗'});
+let PT='';
+Promise.all([fetch('data.json',{cache:'no-store'}).then(r=>r.json()),fetch('live.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)]).then(([j,L])=>{
+  D=j; j.stocks.forEach(s=>MAP[s.code]=Object.assign({},s)); PT='收盤 '+j.date;
+  if(L&&L.stocks&&L.date>j.date){Object.entries(L.stocks).forEach(([c,a])=>{const m=MAP[c]||(MAP[c]={code:c,name:c}); m.c=a[0]; m.ld=!!a[2]; m.luo=false;}); PT='盤中 '+L.date+' '+L.time;}
+  render();}).catch(()=>{document.getElementById('hlist').textContent='價格資料載入失敗'});
 render();
 }
 </script>
@@ -1511,7 +1516,7 @@ def run_site(outdir, workers=4):
     mark_reduce(daily, M)
     page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
-    keep_pages_files(outdir, ["intraday.html", "intraday.json"])
+    keep_pages_files(outdir, ["intraday.html", "intraday.json", "live.json"])
     # 處置股公告每日存檔（累積歷史，供日後回測）
     try:
         try:
@@ -1578,7 +1583,7 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 配置通知失敗：%s" % ex)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
-    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日 12:30 和 13:10 左右會更新<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。</div>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
+    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日 12:30 和 13:10 左右會更新<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。<div id='intra_now' class='small'></div></div><script>fetch('intraday.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.json()).then(j=>{const el=document.getElementById('intra_now');if(!el)return;const esc=s=>String(s).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';');const a=(j.picks||[]).map(x=>esc(x.code+' '+x.name)+(x.lock?'(鎖死)':'')).join('、'),b=(j.picks_r||[]).map(x=>esc(x.code+' '+x.name)).join('、');el.innerHTML='<b>最新盤中版：'+esc(j.date)+' '+esc(j.time)+'</b>'+(j.late?'（太晚產生，不列入模擬單）':'')+'　尾盤候選：'+(a||'無')+(b?'　震盪減量：'+b:'');}).catch(()=>{});</script>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
     page = page.replace("</body>", fresh_js("market.json") + "</body>", 1)
@@ -1745,6 +1750,21 @@ def fetch_today():
         return live, ldate
     return base, bdate
 
+def write_live(outdir, snap, ldate):
+    """盤中全市場即時價（給「我的持股」和首頁用，讓網頁在盤中也跟著更新）"""
+    try:
+        tw = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+        st = {}
+        for c, x in snap.items():
+            if not x.get("c"):
+                continue
+            st[c] = [x["c"], round(x.get("pct") or 0, 2), 1 if x.get("limit_down") or (x.get("w") and x["c"] <= x["w"]) else 0]
+        with open(os.path.join(outdir, "live.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(date=str(ldate), time=tw.strftime("%H:%M"), gen=GEN, stocks=st), f, ensure_ascii=False, separators=(",", ":"))
+        log("即時價 live.json：%d 檔（%s %s）" % (len(st), ldate, tw.strftime("%H:%M")))
+    except Exception as ex:
+        log("⚠ live.json 輸出失敗：%s" % str(ex)[:80])
+
 def run_intraday(outdir):
     log("== 盤中尾盤版 ==")
     os.makedirs(outdir, exist_ok=True)
@@ -1754,6 +1774,7 @@ def run_intraday(outdir):
     if not snap:
         raise SystemExit("抓不到即時行情")
     disp = fetch_disposal()
+    write_live(outdir, snap, ldate)
     M = market_state(snap)
     M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     # 前一晚美股費半（回測：跌超過 3% 時，尾盤買勝率 65%、隔天跌停機率 8%，約平常 3 倍 → 減量）

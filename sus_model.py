@@ -1301,10 +1301,11 @@ document.getElementById('hlist').addEventListener('click',e=>{const b=e.target.c
 document.getElementById('hexp').addEventListener('click',()=>{document.getElementById('hio').value=JSON.stringify(H)});
 document.getElementById('himp').addEventListener('click',()=>{try{const x=JSON.parse(document.getElementById('hio').value); if(Array.isArray(x)){H=x;save();render();}}catch(e){alertBox('匯入格式不對')}});
 let PT='';
-Promise.all([fetch('data.json',{cache:'no-store'}).then(r=>r.json()),fetch('live.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)]).then(([j,L])=>{
-  D=j; j.stocks.forEach(s=>MAP[s.code]=Object.assign({},s)); PT='收盤 '+j.date;
+function loadH(){Promise.all([fetch('data.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.json()),fetch('live.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)]).then(([j,L])=>{
+  D=j; MAP={}; j.stocks.forEach(s=>MAP[s.code]=Object.assign({},s)); PT='收盤 '+j.date;
   if(L&&L.stocks&&L.date>j.date){Object.entries(L.stocks).forEach(([c,a])=>{const m=MAP[c]||(MAP[c]={code:c,name:c}); m.c=a[0]; m.ld=!!a[2]; m.luo=false;}); PT='盤中 '+L.date+' '+L.time;}
-  render();}).catch(()=>{document.getElementById('hlist').textContent='價格資料載入失敗'});
+  render();}).catch(()=>{document.getElementById('hlist').textContent='價格資料載入失敗'});}
+loadH();setInterval(function(){if(!document.hidden)loadH();},180000);document.addEventListener('visibilitychange',function(){if(!document.hidden)loadH();});
 render();
 }
 </script>
@@ -1583,7 +1584,7 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 配置通知失敗：%s" % ex)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
-    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日 12:30 和 13:10 左右會更新<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。<div id='intra_now' class='small'></div></div><script>fetch('intraday.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.json()).then(j=>{const el=document.getElementById('intra_now');if(!el)return;const esc=s=>String(s).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';');const a=(j.picks||[]).map(x=>esc(x.code+' '+x.name)+(x.lock?'(鎖死)':'')).join('、'),b=(j.picks_r||[]).map(x=>esc(x.code+' '+x.name)).join('、');el.innerHTML='<b>最新盤中版：'+esc(j.date)+' '+esc(j.time)+'</b>'+(j.late?'（太晚產生，不列入模擬單）':'')+'　尾盤候選：'+(a||'無')+(b?'　震盪減量：'+b:'');}).catch(()=>{});</script>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
+    page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日 12:30 和 13:10 左右會更新<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。<div id='intra_now' class='small'></div></div><script>(function(){function up(){fetch('intraday.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.json()).then(j=>{const el=document.getElementById('intra_now');if(!el)return;const esc=s=>String(s).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';');const a=(j.picks||[]).map(x=>esc(x.code+' '+x.name)+(x.lock?'(鎖死)':'')).join('、'),b=(j.picks_r||[]).map(x=>esc(x.code+' '+x.name)).join('、');const tw=new Date(Date.now()+8*3600e3).toISOString().slice(0,10),today=j.date===tw;el.innerHTML='<div style=\"margin-top:6px;padding:8px;border-radius:8px;background:'+(today?'#e7f7ec':'#f3f4f6')+';font-size:16px\"><b>'+(today?'✅ 今天盤中版已更新：':'最新盤中版：')+esc(j.date)+' '+esc(j.time)+'</b>'+(j.late?'（太晚產生，不列入模擬單）':'')+'<br>尾盤候選：'+(a||'0 檔'+(document.body.innerHTML.indexOf('空頭')>=0?'（大盤空頭，模型本來就不買）':''))+(b?'<br>震盪減量：'+b:'')+'<br><a href=\"intraday.html\">看盤中版完整清單 →</a>'+'<div style=\"font-size:12px;color:#666\">下面的「每日清單」是收盤後才算（約 16:40 更新），盤中看到的是前一個交易日的，這是正常的。</div></div>';}).catch(()=>{});}up();setInterval(function(){if(!document.hidden)up();},120000);document.addEventListener('visibilitychange',function(){if(!document.hidden)up();});})();</script>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
     page = page.replace("</body>", fresh_js("market.json") + "</body>", 1)

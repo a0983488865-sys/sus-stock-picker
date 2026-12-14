@@ -1777,6 +1777,9 @@ def run_intraday(outdir):
     disp = fetch_disposal()
     write_live(outdir, snap, ldate)
     M = market_state(snap)
+    log("大盤判斷依據：加權 %s（資料日 %s）月線 %s 季線 %s｜4 大權值股平均 %s｜漲停 %d 跌停 %d → %s" % (
+        fmt(M.get("taiex")), M.get("taiex_date"), fmt(M.get("taiex_ma20")), fmt(M.get("taiex_ma60")),
+        ("%+.2f%%" % M["w_avg"]) if M.get("w_avg") is not None else "-", M.get("n_lu", 0), M.get("n_ld", 0), M.get("state")))
     M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
     # 前一晚美股費半（回測：跌超過 3% 時，尾盤買勝率 65%、隔天跌停機率 8%，約平常 3 倍 → 減量）
     try:

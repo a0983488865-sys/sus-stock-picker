@@ -461,11 +461,14 @@ def market_state(snap):
     # 加權指數
     try:
         bars, _ = _yahoo("%5ETWII", "1y", "1d")
+        sd = max([x.get("date") for x in snap.values() if x.get("date")] or [None])
+        # 盤中跑「前一天收盤」清單時，Yahoo 會多一根今天的盤中K → 切掉，大盤判斷和個股資料同一天
+        if sd:
+            bars = [b for b in bars if str(b["d"]) <= str(sd)]
         cl = [b["c"] for b in bars]
         M["taiex"] = cl[-1]; M["taiex_pct"] = (cl[-1] / cl[-2] - 1) * 100
         M["taiex_date"] = bars[-1]["d"]
         # Yahoo 指數還沒更新到今天 → 用證交所即時行情補上今天的加權指數
-        sd = max([x.get("date") for x in snap.values() if x.get("date")] or [None])
         if sd and bars[-1]["d"] < sd:
             try:
                 j = http_json(MIS.format(q="tse_t00.tw", t=int(time.time() * 1000)), tries=2)

@@ -578,11 +578,14 @@ def evaluate(code, name, I, disp, M, today):
             days_left = sum(1 for k in range((end - today).days + 1)
                             if (today + datetime.timedelta(days=k)).weekday() < 5) - 1
             dinfo = dict(end=end, days_left=days_left, times=d.get("times", 1))
-            if near_high or I["lu_20"] >= 2:
+            weak = I["falling"] or I["gap_to_high"] > 30
+            if (near_high or I["lu_20"] >= 2) and not weak:
                 pos = "創新高" if I["gap_to_high"] <= 0 else "距一年高點 %.0f%%" % I["gap_to_high"]
                 add(15, "強勢處置股（處置到 %s，%s，近20天漲停 %d 次）" % (end.strftime("%m/%d"), pos, I["lu_20"]))
                 if d.get("times", 1) >= 2:
                     add(5, "連續處置（飆股中的飆股）")
+            elif weak:
+                W.append("處置中但已轉弱（%s），不算強勢處置股" % ("跌不停、近5日 %+.0f%%" % I["ret5"] if I["falling"] else "距一年高點 %.0f%%" % I["gap_to_high"]))
             else:
                 W.append("處置中但不在高檔（距高點 %.0f%%），強度不足" % I["gap_to_high"])
             if days_left == 0:
@@ -840,7 +843,7 @@ RULES_HTML = """
 <h2>模型怎麼選股（書中規則對照）</h2><div class='card'>
 <b>第一步 看大盤</b>：用 4 大權值股（台積電、聯發科、鴻海、廣達）平均漲跌當大盤基準，加上加權指數是否在月線、季線之上、漲停跌停家數，分成多頭／震盪／空頭。空頭只賣不買、持股降到 1/10；震盪買一檔賣一檔。<br>
 <b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
-<b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（連續處置 +5、明天出關 +10）；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
+<b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（接近高點或近 20 天漲停 2 次以上，且沒有跌不停、距一年高點 30% 以內；連續處置 +5）、處置股明天出關 +10、後天出關 +6；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
 <b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10（網頁上每條扣分前面都寫了分數）。大盤狀態不扣分，只決定能不能列買進候選（2026-12-11 起）。<br>
 <b>結論</b>：分數 ≥45、沒有排除條件，而且通過 v2 濾網（今天收漲停、連續漲停不超過 3 根、大盤多頭）→ 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
@@ -1000,6 +1003,8 @@ def update_paper(evals, sdate):
     rc_ = led.setdefault("rule_changes", [])
     if BACK_ONCE and not any(r.get("id") == "back_ma60_once" for r in rc_):
         rc_.append(dict(id="back_ma60_once", date="2026-12-10", text="「剛站回季線」+6 分改成只在突破當天加（原本 3 天內都會加）"))
+    if not any(r.get("id") == "disp_weak" for r in rc_):
+        rc_.append(dict(id="disp_weak", date=str(sdate), text="處置股跌不停或距一年高點超過 30% 時，不再算「強勢處置股」+15（只是處置中）"))
     if not OLD_RULES and not any(r.get("id") == "market_v2" for r in rc_):
         rc_.append(dict(id="market_v2", date=str(sdate), text="大盤狀態不再扣分（空頭 −10、震盪 −3 拿掉），只用濾網擋買進候選，避免罰兩次"))
     # 同一天重跑：移除今天建立的委託（尾盤 A/AR 只有在今天的盤中版還在、能重新記錄時才移除，
@@ -1129,8 +1134,8 @@ def update_paper(evals, sdate):
                     tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
     led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR")
     # A 組分開統計：中午清單當下「漲停鎖死（委賣 0）」vs 沒鎖死（2026-12-11 起才有這個欄位）
-    for key, flag in (("summaryA_lock", True), ("summaryA_open", False)):
-        cl_ = [o for o in led["orders"] if o.get("mode") == "A" and o["st"] == "closed" and "lock" in o and bool(o["lock"]) == flag]
+    for key, md, flag in (("summaryA_lock", "A", True), ("summaryA_open", "A", False), ("summaryAR_lock", "AR", True), ("summaryAR_open", "AR", False)):
+        cl_ = [o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and "lock" in o and bool(o["lock"]) == flag]
         led[key] = dict(n=len(cl_), win=sum(1 for o in cl_ if o["ret"] > 0), avg=(sum(o["ret"] for o in cl_) / len(cl_)) if cl_ else 0.0)
     # 0050 同期對照（從帳本開始日收盤到今天收盤）
     try:
@@ -1144,6 +1149,9 @@ def update_paper(evals, sdate):
         log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
     for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
+    for k in ("summaryA_lock", "summaryAR_lock"):
+        S = led.get(k) or {}
+        log("模擬單%s：漲停鎖死 %d 筆，勝率 %s，平均 %+.2f%%（實際可能買不到）" % ("尾盤版A" if k == "summaryA_lock" else "震盪減量AR", S.get("n", 0), ("%.0f%%" % (S["win"] * 100 / S["n"])) if S.get("n") else "-", S.get("avg", 0)))
     return led
 
 def paper_html(led):
@@ -1170,6 +1178,10 @@ def paper_html(led):
     SR = led.get("summaryAR") or {}
     P.append("<p><b>A 震盪減量</b>（12/11 起）：大盤震盪時，只被大盤濾網擋下的最強漲停股，一樣當天收盤買、隔天賣，實際操作用一半金額。%s</p>" % (
         ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%" % (SR["n"], SR["win"] * 100 / SR["n"], SR["avg"], SR["tot"])) if SR.get("n") else "還沒有結算的單。"))
+    R1, R0 = led.get("summaryAR_lock") or {}, led.get("summaryAR_open") or {}
+    P.append("<p class='small'>震盪減量也依中午清單當下是否「漲停鎖死（委賣 0）」分開看：鎖死 %s；沒鎖死 %s。鎖死的實際排隊可能買不到，成績要打折看。</p>" % (
+        ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (R1["n"], R1["win"] * 100 / R1["n"], R1["avg"])) if R1.get("n") else "還沒有資料",
+        ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (R0["n"], R0["win"] * 100 / R0["n"], R0["avg"])) if R0.get("n") else "還沒有資料"))
     P.append("<p><b>B 收盤後版</b>：</p>")
     if S.get("n"):
         P.append("<div class='mk'><div>已結算<br><span class='big'>%d 筆</span></div><div>勝率<br><span class='big'>%.0f%%</span></div><div>平均每筆<br><span class='big'>%s</span></div><div>累積（每筆同金額）<br><span class='big'>%s</span></div><div>成交率<br><span class='big'>%.0f%%</span></div></div>" % (

@@ -1002,8 +1002,21 @@ def update_paper(evals, sdate):
         rc_.append(dict(id="back_ma60_once", date="2026-12-10", text="「剛站回季線」+6 分改成只在突破當天加（原本 3 天內都會加）"))
     if not OLD_RULES and not any(r.get("id") == "market_v2" for r in rc_):
         rc_.append(dict(id="market_v2", date=str(sdate), text="大盤狀態不再扣分（空頭 −10、震盪 −3 拿掉），只用濾網擋買進候選，避免罰兩次"))
-    # 同一天重跑：移除今天建立的委託
-    led["orders"] = [o for o in led["orders"] if o["d0"] != str(today)]
+    # 同一天重跑：移除今天建立的委託（尾盤 A/AR 只有在今天的盤中版還在、能重新記錄時才移除，
+    # 否則隔天中午延遲重跑前一天清單時會把昨天記的尾盤單弄丟——12/15 發生過）
+    try:
+        _intra0 = http_json(PAGES_URL + "intraday.json", tries=2)
+        _redo_a = isinstance(_intra0, dict) and _intra0.get("date") == str(today)
+    except Exception:
+        _redo_a = False
+    led["orders"] = [o for o in led["orders"] if o["d0"] != str(today) or (o.get("mode") in ("A", "AR") and not _redo_a)]
+    # 一次性補回 12/15 中午延遲重跑弄丟的 12/14 震盪減量單（seed_id 防重複）
+    if "ar_1214" not in led.setdefault("seeds", []):
+        if not any(o.get("d0") == "2026-12-14" and o.get("mode") == "AR" for o in led["orders"]):
+            for c_, n_, p_, sc_ in (("6690", "安碁資訊", 327.5, 79), ("4198", "欣大健康", 65.5, 58), ("6221", "晉泰", 45.55, 56)):
+                led["orders"].append(dict(d0="2026-12-14", d1="2026-12-14", code=c_, name=n_, ref=p_, lim=None, sc=sc_, mode="AR", lock=True, st="filled", buy=p_))
+            log("模擬單：補回 12/14 震盪減量 3 檔（12/15 中午延遲重跑時遺失）")
+        led["seeds"].append("ar_1214")
     if led.get("mom_last") == str(today):
         led["mom_last"] = led.get("mom_prev")
     else:

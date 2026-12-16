@@ -456,5 +456,39 @@ o_ = next(o for o in led["orders"] if o["code"] == "7003")
 # 停利 53×1.04=55.12 → 55.1（檔位 0.05），最高 55.0 沒到 → 收盤 54 賣；成本用 6,000 元部位
 check("模擬單 AR：沒超過停利價收盤賣、扣 6,000 元部位的成本", o_["sell"] == 54.0 and abs(o_["ret"] - round((54 / 53 - 1 - m.trade_cost(6000)) * 100, 2)) < 1e-9)
 
+# 15) 倖存者偏差：回測首日的掛牌清單、下市股用交易所月資料
+_hj, _sl = m.http_json, m.time.sleep
+def fake_hj(url, tries=3, wait=1.0, timeout=25):
+    if "MI_INDEX" in url:
+        rows = [["%04d" % (1101 + k), "上市%d" % k] + [""] * 14 for k in range(600)] + [["0050", "ETF"] + [""] * 14]
+        return {"tables": [{"fields": ["指數"], "data": []}, {"fields": ["證券代號", "證券名稱"], "data": rows}]}
+    if "afterTrading/otc" in url:
+        return {"tables": [{"data": [["%04d" % (3101 + k), "上櫃%d" % k] for k in range(500)]}]}
+    if "tradingStock" in url:   # 櫃買：成交張數；2026/02 以後沒資料（已下市）
+        if "2026%2F01" in url:
+            return {"tables": [{"data": [["115/01/05", "1,200", "36,000", "30.00", "31.00", "29.50", "30.50", "0.5", "800"],
+                                          ["115/01/06", "0", "0", "--", "--", "--", "--", "0.00", "0"]]}]}
+        return {"tables": [{"data": []}]}
+    if "STOCK_DAY" in url:      # 證交所：成交股數
+        return {"data": [["115/01/05", "350,000", "3,500,000", "10.00", "10.50", "9.90", "10.20", "+0.2", "100", ""]]} if "20260101" in url else {"data": []}
+    raise AssertionError(url)
+m.http_json = fake_hj; m.time.sleep = lambda s: None
+lst = m.listed_on(D(2026, 1, 5))
+check("掛牌清單：上市上櫃普通股都在、ETF 不算", lst["1101"] == ("TW", "上市0") and lst["3101"][0] == "TWO" and "0050" not in lst and len(lst) == 1100)
+hb = m.exchange_history("3999", "TWO", D(2025, 12, 1), D(2026, 12, 16))
+check("櫃買月資料：張數換成股數、沒成交的日子略過", len(hb) == 1 and hb[0]["v"] == 1200000 and hb[0]["c"] == 30.5 and hb[0]["d"] == D(2026, 1, 5))
+hs = m.exchange_history("1999", "TW", D(2025, 12, 1), D(2026, 12, 16))
+check("證交所月資料：成交股數照用", len(hs) == 1 and hs[0]["v"] == 350000 and hs[0]["o"] == 10.0)
+def bad_hj(url, tries=3, wait=1.0, timeout=25):
+    if "MI_INDEX" in url: return {"tables": [{"fields": ["證券代號"], "data": [["1101", "x"]]}]}
+    return {"tables": []}
+m.http_json = bad_hj
+try:
+    m.listed_on(D(2026, 1, 5)); ok_ = False
+except RuntimeError:
+    ok_ = True
+check("掛牌清單不完整時報錯（不要只納入一部分）", ok_)
+m.http_json, m.time.sleep = _hj, _sl
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

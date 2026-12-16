@@ -105,5 +105,17 @@ m.http_json = lambda url, tries=3, wait=1.0: (_ for _ in ()).throw(RuntimeError(
 b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 14), "加權指數")
 check("Yahoo 有那一天就不補、也不含之後的盤中K", b_[-1]["d"] == D(2026, 12, 14) and len(b_) == 2)
 
+# 9) 做空研究冒煙測試：一路跌的股票，空頭時放空要賺錢
+import io, contextlib, json as _json
+days = [D(2026, 1, 1) + datetime.timedelta(days=k) for k in range(120)]
+px = [100 * (0.97 ** k) for k in range(120)]
+fb = [bar(d_, p_ * 1.01, p_ * 1.02, p_ * 0.99, round(p_, 2), 1000000) for d_, p_ in zip(days, px)]
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    m.research_short({"9999": ("測試", fb, [])}, days[70:110], {d_: "空頭" for d_ in days}, fb)
+sj = _json.loads(next(l for l in buf.getvalue().splitlines() if l.startswith("SHORTJSON "))[10:])
+k3 = next(k for k in sj if k.startswith("S3") and "5天" in k)
+check("一路跌的股票：跌不停放空抱 5 天有賺", sj[k3]["空頭"]["r"] > 0 and sj[k3]["空頭"]["w"] == 100)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

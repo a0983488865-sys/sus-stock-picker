@@ -2154,6 +2154,79 @@ def research_swing(data, alld, test_days, states, cands):
             px = bars[i + 1]["o"]; xo = bars[j1 + 1]["o"] if j1 + 1 < len(bars) else bars[j1]["c"]
             print("SW,動能輪動,%s,%s,%s,%.2f,%d,1" % (d0, cd, states.get(d0, "?"), (xo / px - 1 - COST) * 100, j1 - i), flush=True)
 
+COST_SHORT = 0.0067   # 融券放空來回：手續費 0.1425%×2 + 證交稅 0.3% + 借券費約 0.08%
+COST_DT = 0.0044      # 現股當沖先賣後買：手續費 0.1425%×2 + 當沖證交稅 0.15%
+
+def research_short(data, test_days, states, tw):
+    """做空研究：各種放空訊號在多頭／震盪／空頭時的勝率與平均報酬（已扣成本）。
+    假設都借得到券、空得到（實際上處置股、平盤下限制、券源不足會更差）；
+    隔天一字漲停買不回來 → 順延到能買的那天開盤回補（軋空風險算進去）。
+    回測股票池只含現在還上市的股票：下市的爛股不在裡面，對放空是「偏保守」。"""
+    from collections import defaultdict
+    S = defaultdict(lambda: dict(n=0, w=0, r=0.0, sq=0))
+    def addr(key, st, r, sq):
+        for k in ((key, st), (key, "全部")):
+            g = S[k]; g["n"] += 1; g["w"] += r > 0; g["r"] += r; g["sq"] += sq
+    def cover_from(bars, k, entry, tp=0.06):
+        lim = entry * (1 - tp); stuck = 0
+        while k < len(bars):
+            bk, pk = bars[k], bars[k - 1]
+            if is_limit_up(pk["c"], bk) and bk["h"] <= bk["l"]:
+                stuck = 1; k += 1; continue
+            if stuck:
+                return bk["o"]
+            return bk["o"] if bk["o"] <= lim else (lim if bk["l"] <= lim else bk["c"])
+        return None
+    for c, (name, bars, mb) in data.items():
+        ix = {b["d"]: i for i, b in enumerate(bars)}
+        for d in test_days:
+            i = ix.get(d); st = states.get(d)
+            if i is None or i < 61 or i + 1 >= len(bars) or not st:
+                continue
+            b, pb, nb = bars[i], bars[i - 1], bars[i + 1]
+            if b["v"] < 300000:
+                continue
+            pct = (b["c"] / pb["c"] - 1) * 100
+            cl = [x["c"] for x in bars[i - 59:i + 1]]
+            ma20, ma60 = sum(cl[-20:]) / 20, sum(cl) / 60
+            ld = is_limit_down(pb["c"], b); lu = is_limit_up(pb["c"], b)
+            downs5 = sum(1 for k in range(i - 4, i + 1) if bars[k]["c"] < bars[k - 1]["c"])
+            falling = downs5 >= 4 and (b["c"] / bars[i - 5]["c"] - 1) * 100 <= -10
+            weak = pct <= -5 and b["c"] < ma20 and b["c"] < ma60
+            sigs = []
+            if ld and b["h"] > b["l"]: sigs.append("S1 收跌停（沒一字鎖死）")
+            if weak: sigs.append("S2 跌5%以上且在月季線下")
+            if falling: sigs.append("S3 跌不停（5天跌4天、累跌10%）")
+            if lu: sigs.append("S4 收漲停（反向放空）")
+            for sg in sigs:
+                cp = cover_from(bars, i + 1, b["c"])
+                if cp is not None:
+                    addr(sg + "｜尾盤空、隔天跌6%或收盤回補", st, (1 - cp / b["c"] - COST_SHORT) * 100, is_limit_up(b["c"], nb))
+                if i + 5 < len(bars):
+                    addr(sg + "｜尾盤空、抱5天收盤回補", st, (1 - bars[i + 5]["c"] / b["c"] - COST_SHORT) * 100, 0)
+            if (weak or falling) and not (is_limit_down(b["c"], nb) and nb["h"] <= nb["l"]):
+                addr("S5 弱勢股（S2或S3）隔天開盤空、收盤回補（當沖）", st, (1 - nb["c"] / nb["o"] - COST_DT) * 100, is_limit_up(b["c"], nb))
+    # 大盤本身：空加權指數（類似放空 0050 或買反一 00632R，成本約 0.4%）
+    txi = {b["d"]: k for k, b in enumerate(tw)}
+    for d in test_days:
+        k = txi.get(d); st = states.get(d)
+        if k is None or not st or k + 5 >= len(tw):
+            continue
+        addr("S6 空大盤（加權指數）隔天收盤回補", st, (1 - tw[k + 1]["c"] / tw[k]["c"] - 0.004) * 100, 0)
+        addr("S6 空大盤（加權指數）抱5天", st, (1 - tw[k + 5]["c"] / tw[k]["c"] - 0.004) * 100, 0)
+    log("")
+    log("==== 做空研究（已扣成本；勝率＝放空有賺的比例；軋空＝隔天漲停）====")
+    out = {}
+    for key in sorted(set(k for k, _ in S)):
+        parts = []
+        for st in ("空頭", "震盪", "多頭", "全部"):
+            g = S.get((key, st))
+            if g and g["n"]:
+                parts.append("%s %d筆 勝率%.0f%% 平均%+.2f%%%s" % (st, g["n"], g["w"] * 100 / g["n"], g["r"] / g["n"], (" 軋空%.0f%%" % (g["sq"] * 100 / g["n"])) if g["sq"] else ""))
+                out.setdefault(key, {})[st] = dict(n=g["n"], w=round(g["w"] * 100 / g["n"], 1), r=round(g["r"] / g["n"], 2), sq=round(g["sq"] * 100 / g["n"], 1))
+        log("SHORT %s｜%s" % (key, "｜".join(parts)))
+    print("SHORTJSON " + json.dumps(out, ensure_ascii=False), flush=True)
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     log("== 回測最近 %d 個交易日 ==" % days)
@@ -2318,6 +2391,11 @@ def run_backtest(days=60, workers=4, outdir=None):
         research_extra(data, alld, test_days)
     if os.environ.get("SUS_SWING") == "1":
         research_swing(data, alld, test_days, states, cands)
+    if os.environ.get("SUS_SHORT", "1") == "1":
+        try:
+            research_short(data, test_days, states, tw)
+        except Exception as ex:
+            log("⚠ 做空研究失敗：%s" % traceback.format_exc()[-300:])
     log("")
     log("回測期間 %s ~ %s（%d 天），隔天＝下一個交易日" % (test_days[0], test_days[-1], len(test_days)))
     log("分類 | 檔次 | 隔天收紅 | 隔天盤中曾漲6% | 隔天收漲6%以上 | 隔天漲停 | 隔天跌停 | 隔天平均 | 5天平均")

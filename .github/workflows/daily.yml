@@ -38,9 +38,10 @@ jobs:
         run: |
           if [ -s site/paper.json ]; then
             mkdir -p data && cp site/paper.json data/paper.json
+            if [ -s site/revenue_hist.json ]; then cp site/revenue_hist.json data/revenue_hist.json; fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add data/paper.json
+            git add data/paper.json data/revenue_hist.json 2>/dev/null || git add data/paper.json
             if ! git diff --cached --quiet; then
               git commit -q -m "備份模擬單帳本 [skip ci]"
               for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 5; done

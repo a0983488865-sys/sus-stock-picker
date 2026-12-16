@@ -551,6 +551,7 @@ def market_state(snap):
         M["taiex_date"] = bars[-1]["d"]
         M["taiex"] = cl[-1]; M["taiex_pct"] = (cl[-1] / cl[-2] - 1) * 100
         M["taiex_ma20"] = ma(cl, 20); M["taiex_ma60"] = ma(cl, 60)
+        M["taiex_closes"] = cl[-250:]       # 轉多預警用：連續幾天在月線上／下（窗口要夠長，站上很久後才不會把之前的月線下天數截短）
         if sd and M["taiex_date"] != sd:
             M["notes"].insert(0, "⚠ 加權指數資料只到 %s，和今天行情日期 %s 對不上，大盤判斷可能用到舊資料。" % (M["taiex_date"], sd))
     except Exception as e:
@@ -2243,13 +2244,28 @@ def fetch_market_hist(sdate, H=None):
         H[k] = {x: v for x, v in H[k].items() if x >= cut}
     return H
 
+TURN_BELOW_DAYS = 20     # 月線下至少幾個交易日，之後第一次站回才算（研究：20 天 93%，但 5~15 天只有 66~68%，樣本少）
+
+def below_above_runs(cl):
+    """回傳 (今天起往回連續收在月線上的天數, 再往前連續收在月線下的天數)；今天在月線下時第一個是 0、第二個是到今天為止的月線下天數"""
+    def ma20(k):
+        return sum(cl[k - 19:k + 1]) / 20 if k >= 19 else None
+    k, up = len(cl) - 1, 0
+    while k >= 19 and cl[k] >= ma20(k):
+        up += 1; k -= 1
+    dn = 0
+    while k >= 19 and cl[k] < ma20(k):
+        dn += 1; k -= 1
+    return up, dn
+
 def turn_alert(M, H, sdate):
-    """回傳轉多預警的各項條件；on=融資洗清＋站回月線"""
+    """轉多預警（12/16 第二版）：月線下連續 TURN_BELOW_DAYS 天以上之後站回月線，而且還站在月線上 → 成立。
+    融資比一年高點少 15% 只當參考（研究顯示加不加差不多）。"""
     d = str(sdate)
     yr = (datetime.date.fromisoformat(d) - datetime.timedelta(days=365)).isoformat()
     mg = sorted((k, v) for k, v in H.get("margin", {}).items() if yr <= k <= d)
     T = dict(date=d, margin=None, m_hi=None, m_dd=None, t20=None, t20_hi=None, tr=None,
-             taiex=M.get("taiex"), ma20=M.get("taiex_ma20"), above20=None, washed=False, on=False)
+             taiex=M.get("taiex"), ma20=M.get("taiex_ma20"), above20=None, washed=False, on=False, up_run=None, below_run=None)
     if mg:
         T["margin"] = mg[-1][1]; T["m_date"] = mg[-1][0]; T["m_hi"] = max(v for _, v in mg)
         T["m_dd"] = round((T["margin"] / T["m_hi"] - 1) * 100, 1) if T["m_hi"] else None
@@ -2260,38 +2276,47 @@ def turn_alert(M, H, sdate):
         T["tr"] = round(t20s[-1] / max(t20s), 2)
     if T["taiex"] and T["ma20"]:
         T["above20"] = T["taiex"] >= T["ma20"]
+    cl = M.get("taiex_closes") or []
+    if len(cl) >= 40:
+        T["up_run"], T["below_run"] = below_above_runs(cl)
     T["washed"] = T["m_dd"] is not None and T["m_dd"] <= TURN_MARGIN_DD
-    T["on"] = bool(T["washed"] and T["above20"])
+    T["on"] = bool(T["above20"] and T["up_run"] and T["below_run"] is not None and T["below_run"] >= TURN_BELOW_DAYS)
     return T
 
 def turn_html(T, state):
     h = html.escape
     def ck(ok):
         return "✅" if ok else ("❌" if ok is not None else "—")
+    br, ur = T.get("below_run"), T.get("up_run")
     if T.get("on") and state != "多頭":
-        head = "<b style='color:#c0392b'>🔔 轉多預警成立</b>：融資已洗清、指數站回月線。13 年回測這時之後 20 天大多上漲，比模型確認多頭平均早約兩週。"
+        head = "<b style='color:#c0392b'>🔔 轉多預警成立</b>：指數在月線下待了 %d 個交易日後站回月線（已站上 %d 天）。13 年回測這時之後 20 天大多上漲，比模型確認多頭平均早約兩週，但樣本少。" % (br, ur)
     elif T.get("on"):
         head = "<b>轉多預警成立中</b>（模型已經是多頭）。"
-    elif T.get("washed"):
-        head = "<b>轉多預警：準備中</b>：融資已經洗清，<b>只差指數站回月線</b>。"
+    elif T.get("above20") is False and br is not None and br >= TURN_BELOW_DAYS:
+        head = "<b>轉多預警：準備中</b>：指數已在月線下 %d 個交易日，<b>只差站回月線</b>。" % br
+    elif T.get("above20") is False and br is not None:
+        head = "<b>轉多預警：未成立</b>：指數在月線下第 %d 個交易日（要滿 %d 天後站回才算）。" % (br, TURN_BELOW_DAYS)
     else:
         head = "<b>轉多預警：未成立</b>。"
     rows = [
-        (ck(T.get("washed")), "融資比一年高點少 %d%% 以上" % -TURN_MARGIN_DD,
-         ("%s 融資 %s 億，一年高點 %s 億（%s%%）；證交所晚上才公布當天融資，傍晚看到的多半是前一個交易日" % (T.get("m_date", "")[5:].replace("-", "/"), format(round(T["margin"]), ","), format(round(T["m_hi"]), ","), "%+.1f" % T["m_dd"])) if T.get("m_dd") is not None else "資料不足"),
+        (ck(br is not None and br >= TURN_BELOW_DAYS) if br is not None else "—", "指數先在月線下至少 %d 個交易日" % TURN_BELOW_DAYS,
+         ("%s %d 個交易日" % ("站回前在月線下" if ur else "目前已連續在月線下", br)) if br is not None else "資料不足"),
         (ck(T.get("above20")), "加權指數站回月線",
          ("指數 %s，月線 %s（%s）" % (format(round(T["taiex"]), ","), format(round(T["ma20"]), ","), "%+.1f%%" % ((T["taiex"] / T["ma20"] - 1) * 100))) if T.get("taiex") and T.get("ma20") else "資料不足"),
-        (ck(T["tr"] <= TURN_VOL_SHRINK) if T.get("tr") is not None else "—", "參考：成交量縮到一年高峰 %d 成以下" % round(TURN_VOL_SHRINK * 10),
+        ("參考" if T.get("m_dd") is not None else "—", "參考：融資比一年高點少多少",
+         ("%s 融資 %s 億，一年高點 %s 億（%s%%）；融資少 15%% 以上%s。證交所晚上才公布當天融資，傍晚看到的多半是前一個交易日" % (T.get("m_date", "")[5:].replace("-", "/"), format(round(T["margin"]), ","), format(round(T["m_hi"]), ","), "%+.1f" % T["m_dd"], "（已洗清）" if T.get("washed") else "（還沒）")) if T.get("m_dd") is not None else "資料不足"),
+        ("參考" if T.get("tr") is not None else "—", "參考：成交量是一年高峰的幾成",
          ("20 日均 %s 億，一年內最高 %s 億（%.0f%%）" % (format(T["t20"], ","), format(T["t20_hi"], ","), T["tr"] * 100)) if T.get("tr") is not None else "資料不足"),
     ]
     P = ["<h2 id='turn'>轉多預警</h2><div class='card'><p>%s</p><div class='lst'>" % head]
     for a, b, c in rows:
         P.append("<div><span><b>%s %s</b><br><span class='small'>%s</span></span></div>" % (a, h(b), h(c)))
-    P.append("</div><details><summary>依據（2013～2026 回測，12/16 經兩次獨立檢查修正）</summary><p class='small'>模型的多頭要指數站上月線和季線，13 年來底部之後平均 17～20 天才確認，指數已漲 12～15%。"
-             "「融資比一年高點少 15% 以上＋跌了一陣子後第一次站回月線」13 年出現 16 次，隔天起算 20 天後上漲 87%，平均比模型早約 11 天（門檻 20% 時 10 次、100%）。"
-             "<b>但獨立檢查發現：不看融資、只看「跌了一陣子後第一次站回月線」也有 16 次、上漲 93%</b>，所以真正有用的是「久跌後第一次站回月線」，融資條件的效果<b>還沒被證實</b>（門檻 10% 只有 63%、20% 是 100%，不穩定）。"
-             "用大盤實測（訊號隔天才進出場、換倉扣 0.2%、持有時補股息）：提早進場年化 2013-20 是 6.3%（模型 5.1%、單純站回月線 6.5%）、2021-26 是 18.3%（模型 16.2%、單純站回月線 17.5%），兩段都輸給一直持有大盤（12.3%／20.3%）。"
-             "沒抓到的底：2014/10、2016/1、2019/1、2024/8、2026/3。提早轉空的訊號都沒有比較好，所以沒做。<br>"
+    P.append("</div><details><summary>依據（2013～2026 回測，12/16 第二版，經獨立檢查）</summary><p class='small'>模型的多頭要指數站上月線和季線，13 年來底部之後平均 17～20 天才確認，指數已漲 12～15%。"
+             "「月線下 20 個交易日以上、之後第一次站回月線」13 年出現 15 次，已滿 20 天的 14 次中 13 次上漲（2013-20：9 次全漲；2021-26：5 次漲 4 次），平均比模型早約 13 天，12 個轉折點抓到 7 個。"
+             "<b>要注意</b>：樣本少，20 天這個門檻是看過全部資料才挑的；月線下 15～19 天就站回的只有約 41% 上漲、5～15 天約 66～68%、30 天 83%，很不穩定。"
+             "考慮樣本少打折後（Wilson 下界）約 69%，任意一天 20 天後上漲的機率本來就有 62%，優勢沒有看起來那麼大。"
+             "用大盤實測（訊號隔天才進出場、換倉扣 0.2%、持有時補股息）：提早進場年化 2013-20 是 6.8%（模型 5.1%）、2021-26 是 16.7%（模型 16.2%）；單純「一站回月線就進場」是 6.5%／17.5%，不比較差；兩段都輸給一直持有大盤（12.3%／20.3%）。"
+             "融資洗清、量縮加不加結果差不多，所以只列出來參考。提早轉空的訊號都沒有比較好，所以沒做。<br>"
              "<b>目前只是預警</b>：不改買進規則；預警成立時，模擬單 T 組照多頭規則試跑。T 組是收盤後選股、以收盤價記錄，而且挑的都是收漲停股，多半排隊買不到，<b>成績會偏樂觀</b>。</p></details></div>")
     return "".join(P)
 
@@ -2411,8 +2436,8 @@ def run_site(outdir, workers=4):
         with open(os.path.join(outdir, "market_hist.json"), "w", encoding="utf-8") as f:
             json.dump(MH, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         TA = turn_alert(M, MH, sdate)
-        log("TURN_STATE date=%s on=%s 融資%s億（比一年高點 %s%%） 指數%s 月線%s 量%s" % (
-            sdate, "YES" if TA["on"] else "NO", TA.get("margin"), TA.get("m_dd"), fmt(TA.get("taiex")), fmt(TA.get("ma20")), TA.get("tr")))
+        log("TURN_STATE date=%s on=%s 月線上%s天/之前月線下%s天 融資%s億（比一年高點 %s%%） 指數%s 月線%s 量%s" % (
+            sdate, "YES" if TA["on"] else "NO", TA.get("up_run"), TA.get("below_run"), TA.get("margin"), TA.get("m_dd"), fmt(TA.get("taiex")), fmt(TA.get("ma20")), TA.get("tr")))
     except Exception as ex:
         log("⚠ 轉多預警失敗：%s" % ex)
     led = {}
@@ -2447,9 +2472,9 @@ def run_site(outdir, workers=4):
             prev_turn = pm_.get("prev_turn") if pm_.get("date") == str(sdate) else pm_.get("turn")
             mk["prev_turn"] = prev_turn
             if TA["on"] and not prev_turn and M.get("state") != "多頭":
-                log("ALERT date=%s 轉多預警成立：融資比一年高點少 %.0f%%、加權指數 %s 站回月線 %s。13 年回測這時之後 20 天大多上漲，比模型確認多頭平均早約兩週；目前只是預警，模擬單 T 組開始照多頭規則試跑，實際仍以模擬單成績為準、先小資金" % (
-                    sdate, -TA["m_dd"], fmt(TA["taiex"]), fmt(TA["ma20"])))
-            elif prev_turn and not TA["on"] and M.get("state") != "多頭":
+                log("ALERT date=%s 轉多預警成立：加權指數在月線下 %d 個交易日後站回月線（指數 %s、月線 %s）。13 年回測這時之後 20 天大多上漲、比模型確認多頭平均早約兩週，但樣本少（15 次）；融資比一年高點 %s%%（參考）。目前只是預警，模擬單 T 組開始照多頭規則試跑，實際仍以模型名單和模擬單成績為準、先小資金" % (
+                    sdate, TA["below_run"], fmt(TA["taiex"]), fmt(TA["ma20"]), TA.get("m_dd")))
+            elif prev_turn and not TA["on"] and TA.get("above20") is False and M.get("state") != "多頭":   # 真的跌回月線下才算解除（資料抓不到不算）
                 log("ALERT date=%s 轉多預警解除：加權指數 %s 又跌回月線 %s 之下" % (sdate, fmt(TA.get("taiex")), fmt(TA.get("ma20"))))
         with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
             json.dump(mk, f, ensure_ascii=False)

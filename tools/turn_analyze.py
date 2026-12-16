@@ -188,6 +188,38 @@ def show_strat(name, enter, exit_, base=None):
     print("%-40s 2013-20：年化 %5.1f%% 最大回落 %5.1f%% 持有 %3.0f%%｜2021-26：年化 %5.1f%% 最大回落 %5.1f%% 持有 %3.0f%%" % ((name,) + t + v))
     return r
 
+def long_below_cross(n):
+    """前 n 個交易日都收在月線下，今天第一次收在月線上（久跌後第一次站回月線）"""
+    def f(i):
+        if i < n + 61 or not ok(MA20[i]) or C[i] < MA20[i]:
+            return False
+        return all(ok(MA20[k]) and C[k] < MA20[k] for k in range(i - n, i))
+    return f
+
+def report_cross():
+    print("\n=== 久跌後第一次站回月線（12/16 第二版預警候選）：門檻穩定度 ===")
+    up, dn = (lambda i: S[i] == "多"), (lambda i: S[i] == "空")
+    for n in (5, 10, 15, 20, 30):
+        fn = long_below_cross(n)
+        eval_rule("月線下 %d 天後第一次站回" % n, fn, True, zigzag(0.10)[1:] if False else [p for p in zigzag(0.10) if p[1] >= 60])
+        show_strat("提早進：月線下 %d 天後第一次站回" % n, (lambda fn: lambda i: up(i) or fn(i))(fn), dn)
+    fn = long_below_cross(20)
+    for th in (10, 15, 20):
+        g = (lambda th: lambda i: fn(i) and ok(mdd(i)) and mdd(i) <= -th)(th)
+        eval_rule("月線下 20 天後站回＋融資少 %d%%" % th, g, True, [p for p in zigzag(0.10) if p[1] >= 60])
+        show_strat("提早進：月線下 20 天後站回＋融資少 %d%%" % th, (lambda g: lambda i: up(i) or g(i))(g), dn)
+    # 分段看訊號勝率（挑選期／驗證期）
+    for n in (10, 20):
+        fn = long_below_cross(n)
+        sig = [i for i in range(61, N) if fn(i)]
+        for lab, cond in (("2013-20", lambda i: days[i] < SPLIT), ("2021-26", lambda i: days[i] >= SPLIT)):
+            r = [fwd(i, 20) for i in sig if cond(i) and fwd(i, 20) is not None]
+            if r:
+                print("  月線下 %d 天後站回 %s：%d 次，20 天後上漲 %.0f%%、平均 %+.1f%%" % (n, lab, len(r), sum(x > 0 for x in r) * 100 / len(r), sum(r) / len(r)))
+    i = N - 1
+    k = next((k for k in range(i, 0, -1) if ok(MA20[k]) and C[k] >= MA20[k]), None)
+    print("  現在：已連續 %d 個交易日收在月線下" % (i - k if k is not None else -1))
+
 def main():
     print("資料：%s ~ %s，%d 個交易日；融資 %d 週；外資 %d 個月" % (days[0], days[-1], N, len(D.get("margin", {})), len(D.get("inst", {}))))
     piv15, _ = report_turns(0.15)
@@ -250,6 +282,7 @@ def main():
     for a in ("站回月線且月線上彎", "融資減15%+站回月線", "60日低點反彈10%"):
         for b in ("跌破月線且月線下彎", "60日高點跌8%", "融資60日增15%+後跌破月線"):
             show_strat("進:%s／出:%s" % (a, b), (lambda fa: lambda i: up(i) or fa(i))(E[a]), (lambda fb: lambda i: dn(i) or fb(i))(X[b]))
+    report_cross()
     # 現在的狀況
     i = N - 1
     print("\n=== 現在（%s）===" % days[i])

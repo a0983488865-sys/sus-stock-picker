@@ -154,6 +154,32 @@ def eval_rule(name, cond, bull, piv):
 def ok(*xs):
     return all(x is not None for x in xs)
 
+
+SPLIT = "2021-01-01"
+
+def strat(enter, exit_):
+    """多空切換測試：enter 成立就持有大盤，exit_ 成立就出場（中間維持原狀）。回傳 (挑選期, 驗證期) 的 年化%、最大回落%、持有天數比例"""
+    pos, eq, out = 0, 1.0, {}
+    for i in range(61, N):
+        if pos and i > 61:
+            eq *= C[i] / C[i - 1]
+        per = "train" if days[i] < SPLIT else "valid"
+        o = out.setdefault(per, dict(eq0=eq, peak=eq, dd=0.0, n=0, on=0))
+        o["peak"] = max(o["peak"], eq); o["dd"] = min(o["dd"], eq / o["peak"] - 1); o["n"] += 1; o["on"] += pos; o["eq1"] = eq
+        if pos and exit_(i): pos = 0
+        elif not pos and enter(i): pos = 1
+    res = {}
+    for k, o in out.items():
+        yrs = o["n"] / 245
+        res[k] = ((o["eq1"] / o["eq0"]) ** (1 / yrs) - 1) * 100, o["dd"] * 100, o["on"] * 100 / o["n"]
+    return res
+
+def show_strat(name, enter, exit_, base=None):
+    r = strat(enter, exit_)
+    t, v = r.get("train"), r.get("valid")
+    print("%-40s 2013-20：年化 %5.1f%% 最大回落 %5.1f%% 持有 %3.0f%%｜2021-26：年化 %5.1f%% 最大回落 %5.1f%% 持有 %3.0f%%" % ((name,) + t + v))
+    return r
+
 def main():
     print("資料：%s ~ %s，%d 個交易日；融資 %d 週；外資 %d 個月" % (days[0], days[-1], N, len(D.get("margin", {})), len(D.get("inst", {}))))
     piv15, _ = report_turns(0.15)
@@ -177,6 +203,45 @@ def main():
     eval_rule("J 近一年高點附近量縮（5日/60日<0.85）後跌破月線", lambda i: ok(MA20[i], T60[i]) and C[i] < MA20[i] and hi(i, 20) >= hi(i, 250) * 0.97 and T5[i] < T60[i] * 0.85, False, piv)
     eval_rule("K 從 60 日高點跌 8%", lambda i: C[i] <= hi(i, 60) * 0.92, False, piv)
     eval_rule("L 從 60 日高點跌 8% 且融資還在一年高點附近（-5%內）", lambda i: ok(mdd(i)) and C[i] <= hi(i, 60) * 0.92 and mdd(i) >= -5, False, piv)
+
+    print("\n=== 實戰測試：用訊號切換「持有大盤／空手」（2013-2020 挑、2021-2026 驗證）===")
+    up, dn = (lambda i: S[i] == "多"), (lambda i: S[i] == "空")
+    show_strat("一直持有", lambda i: True, lambda i: False)
+    show_strat("對照：模型（多頭進、空頭出）", up, dn)
+    above20 = lambda i: ok(MA20[i]) and C[i] >= MA20[i]
+    below20 = lambda i: ok(MA20[i]) and C[i] < MA20[i]
+    rising20 = lambda i: ok(MA20[i], MA20[i - 5]) and MA20[i] > MA20[i - 5]
+    falling20 = lambda i: ok(MA20[i], MA20[i - 5]) and MA20[i] < MA20[i - 5]
+    E = {
+        "站回月線": above20,
+        "站回月線且月線上彎": lambda i: above20(i) and rising20(i),
+        "融資減15%+站回月線": lambda i: ok(mdd(i)) and mdd(i) <= -15 and above20(i),
+        "融資減20%+站回月線": lambda i: ok(mdd(i)) and mdd(i) <= -20 and above20(i),
+        "量縮0.7後站回月線": lambda i: above20(i) and min([tr(k) or 9 for k in range(i - 20, i + 1)]) <= 0.7,
+        "60日低點反彈10%": lambda i: C[i] >= lo(i, 60) * 1.10,
+        "創20日新高": lambda i: C[i] >= hi(i, 20),
+        "外資上月買超且站回月線": lambda i: above20(i) and (foreign((datetime.date.fromisoformat(days[i][:8] + "01") - datetime.timedelta(days=1)).strftime("%Y%m")) or 0) > 0,
+    }
+    X = {
+        "跌破月線": below20,
+        "跌破月線且月線下彎": lambda i: below20(i) and falling20(i),
+        "融資60日增15%+後跌破月線": lambda i: below20(i) and max([mchg(k) or -99 for k in range(i - 20, i + 1)]) >= 15,
+        "高檔量縮跌破月線": lambda i: below20(i) and hi(i, 20) >= hi(i, 250) * 0.97 and ok(T60[i]) and T5[i] < T60[i] * 0.85,
+        "60日高點跌8%": lambda i: C[i] <= hi(i, 60) * 0.92,
+        "60日高點跌10%": lambda i: C[i] <= hi(i, 60) * 0.90,
+        "創20日新低": lambda i: C[i] <= lo(i, 20),
+        "外資上月賣超且跌破月線": lambda i: below20(i) and (foreign((datetime.date.fromisoformat(days[i][:8] + "01") - datetime.timedelta(days=1)).strftime("%Y%m")) or 0) < 0,
+    }
+    print("-- 提早進場（出場仍用模型空頭）--")
+    for k, fn in E.items():
+        show_strat("提早進：" + k, (lambda fn: lambda i: up(i) or fn(i))(fn), dn)
+    print("-- 提早出場（進場仍用模型多頭）--")
+    for k, fn in X.items():
+        show_strat("提早出：" + k, up, (lambda fn: lambda i: dn(i) or fn(i))(fn))
+    print("-- 兩邊都提早（各取前幾名組合）--")
+    for a in ("站回月線且月線上彎", "融資減15%+站回月線", "60日低點反彈10%"):
+        for b in ("跌破月線且月線下彎", "60日高點跌8%", "融資60日增15%+後跌破月線"):
+            show_strat("進:%s／出:%s" % (a, b), (lambda fa: lambda i: up(i) or fa(i))(E[a]), (lambda fb: lambda i: dn(i) or fb(i))(X[b]))
     # 現在的狀況
     i = N - 1
     print("\n=== 現在（%s）===" % days[i])

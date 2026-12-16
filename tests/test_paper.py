@@ -266,5 +266,15 @@ check("記憶體股另列，不搶主名單第一名", L2[0]["code"] != "2408" a
 check("記憶體另列區塊", "記憶體股 1 檔" in m.long_html(L2, 6, F))
 check("長線名單網頁有表格和只看電子", "長線觀察名單" in html_ and "lelec" in html_ and "好公司" in html_)
 
+# 做空試跑每週檢討
+mk = lambda r: dict(mode="S", st="closed", ret=r)
+check("S 少於 10 筆 → 繼續試跑", m.short_review(dict(orders=[mk(2)] * 5))["verdict"] == "watch")
+check("S 20 筆勝率 75%、平均 +2% → 紙上達標（仍不自動出手）", m.short_review(dict(orders=[mk(3.3)] * 15 + [mk(-2)] * 5))["verdict"] == "ready")
+check("S 12 筆勝率 33% → 停止", m.short_review(dict(orders=[mk(2)] * 4 + [mk(-3)] * 8))["verdict"] == "stop")
+check("S 只算已結算的", m.short_review(dict(orders=[mk(2)] * 3 + [dict(mode="S", st="filled")] * 20))["n"] == 3)
+_st = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strategy_sample.json"), encoding="utf-8"))
+m.STRAT = dict(_st, short=m.short_review(dict(orders=[mk(2)] * 4 + [mk(-3)] * 8)))
+check("本週機制卡片的空頭列顯示做空試跑", "做空試跑（S 組" in m.strategy_html({"state": "空頭"}))
+m.STRAT = {}
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

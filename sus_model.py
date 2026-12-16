@@ -1712,7 +1712,9 @@ def strategy_html(M):
         stats = ("回測 %s<br>最近驗證 %s" % (f(tr), f(va))) if st != "空頭" else ""
         P.append("<div style='margin:8px 0;padding:8px 10px;border-radius:8px;background:%s'><b class='state-%s'>%s</b>%s　%s<div class='small'>%s</div><div class='small'>%s</div></div>" % (
             "#fff8e1" if st == st_now else "#f6f7f9", st, st, "（今天）" if st == st_now else "", h(how), stats,
-            h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else ""))))
+            h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else "")) + (
+                ("<br>做空試跑（S 組，每週六檢討）：%s" % h(("%d 筆、勝率 %s%%、平均 %+.2f%%，" % (STRAT["short"]["n"], STRAT["short"]["win"], STRAT["short"]["avg"])
+                                                       if STRAT["short"].get("n") else "") + STRAT["short"]["why"])) if st == "空頭" and STRAT.get("short") else "")))
     mon = STRAT.get("monthly") or {}
     months = sorted(set(m for st in mon for m in mon[st]))[-12:]
     if months:
@@ -2713,6 +2715,24 @@ def _opt_stats(rows, P):
     rs = [x["r"][P["tp"]] for x in sel]
     return dict(n=n, win=round(sum(1 for r in rs if r > 0) * 100 / n, 1), avg=round(sum(rs) / n, 2), ld=round(sum(x["ld1"] for x in sel) * 100 / n, 1))
 
+SHORT_EXPECT_WIN = 72.0   # 240 天回測：空頭日、收跌停但沒鎖死的股票收盤空、隔天回補（假設空得到）
+
+def short_review(led):
+    """S 組模擬單成績 vs 回測預期 → 建議（ready／stop／watch）。只是建議：收跌停時賣單在排隊，實際多半空不到。"""
+    cl = [o for o in led.get("orders", []) if o.get("mode") == "S" and o.get("st") == "closed"]
+    n = len(cl)
+    win = round(sum(1 for o in cl if o["ret"] > 0) * 100 / n, 1) if n else None
+    avg = round(sum(o["ret"] for o in cl) / n, 2) if n else None
+    if n < 10:
+        v, why = "watch", "樣本不足（%d 筆，至少要 10 筆才檢討、20 筆才判斷），繼續試跑" % n
+    elif n >= 20 and win >= 60 and avg > 1:
+        v, why = "ready", "紙上成績達標（回測預期勝率 %.0f%%）；但收在跌停時賣單排隊，實際多半空不到，要先用券商確認真的能成交，模型仍不會自動出手" % SHORT_EXPECT_WIN
+    elif win < 50 or avg < 0:
+        v, why = "stop", "真實成績比回測差很多（預期勝率 %.0f%%），空頭維持只賣不買" % SHORT_EXPECT_WIN
+    else:
+        v, why = "watch", "成績普通，繼續試跑到 20 筆再判斷（回測預期勝率 %.0f%%）" % SHORT_EXPECT_WIN
+    return dict(n=n, win=win, avg=avg, expected=SHORT_EXPECT_WIN, verdict=v, why=why)
+
 def optimize_strategy(samples, test_days, write=False):
     """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
     排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
@@ -2781,6 +2801,15 @@ def optimize_strategy(samples, test_days, write=False):
         out["monthly"][st] = {m: _opt_stats(v, dict(chosen)) for m, v in sorted(mon.items())}
         if (old.get("policy") or {}).get(st) != chosen:
             out["history"].append(dict(date=now, state=st, policy=chosen, why=why))
+    # 空頭：做空試跑（S 組模擬單）也納入每週檢討，空頭期間學習迴圈不停擺；只給建議，不會自動出手
+    try:
+        with open(os.path.join(HERE, "data", "paper.json"), encoding="utf-8") as f:
+            sr = short_review(json.load(f))
+        out["short"] = sr
+        out["short_hist"] = (list(old.get("short_hist") or []) + [dict(date=now, **{k: sr[k] for k in ("n", "win", "avg", "verdict")})])[-30:]
+        log("做空試跑檢討：%d 筆、勝率 %s%%、平均 %s%% → %s" % (sr["n"], sr["win"], sr["avg"], sr["why"]))
+    except Exception as ex:
+        log("⚠ 做空試跑檢討失敗：%s" % str(ex)[:60])
     print("STRATJSON " + json.dumps(out, ensure_ascii=False), flush=True)
     if write:
         os.makedirs(os.path.dirname(STRAT_PATH), exist_ok=True)

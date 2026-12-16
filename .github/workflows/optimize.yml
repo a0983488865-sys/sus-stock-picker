@@ -1,0 +1,40 @@
+name: 每週自動優化
+# 每週六用最近 240 個交易日回測多組參數，多頭／震盪各挑勝率最高且最近驗證過關的一組，
+# 寫進 data/strategy.json（每日清單、盤中版讀它決定買進候選），並更新 backtest_summary.json。
+on:
+  schedule:
+    - cron: "41 1 * * 6"   # 台灣時間週六 09:41
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "回測天數"
+        default: "240"
+permissions:
+  contents: write
+concurrency:
+  group: optimize
+  cancel-in-progress: false
+jobs:
+  optimize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 回測＋挑參數
+        env:
+          TZ: Asia/Taipei
+          SUS_OPT: "1"
+          SUS_OPT_WRITE: "1"
+          SUS_SHORT: "1"
+        run: python sus_model.py --backtest ${{ github.event.inputs.days || '240' }}
+      - name: 把機制存回 repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/strategy.json backtest_summary.json
+          if git diff --cached --quiet; then echo "機制沒有變化"; exit 0; fi
+          git commit -q -m "每週自動優化：更新機制與回測摘要 [skip ci]"
+          for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 5; done

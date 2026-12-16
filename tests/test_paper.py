@@ -151,5 +151,34 @@ led = m.update_paper([], D(2026, 12, 17), "空頭")
 o = next(o for o in led["orders"] if o["mode"] == "S")
 check("隔天一字漲停軋空 → 順延到再隔天開盤 100 回補（虧損）", o["st"] == "closed" and o["buy"] == 100 and o["ret"] < 0)
 
+# 12) 每週自動優化：挑出勝率最高、驗證也過關的參數；沒有一組過關就不出手；policy 讀得到機制檔
+import random
+random.seed(1)
+tdays = [D(2026, 1, 1) + datetime.timedelta(days=k) for k in range(200)]
+samp = []
+for d_ in tdays:
+    for _ in range(3):
+        sc_ = random.choice([40, 50, 60, 70]); stk = random.choice([1, 2, 3])
+        good = sc_ >= 60 and stk == 1          # 只有高分、第一根漲停的會賺
+        r_ = 5.0 if (good or random.random() < 0.3) else -3.0
+        samp.append(dict(d=d_, state="多頭", sc=sc_, streak=stk, nh=False, ld1=False, r={0.04: r_, 0.06: r_, 0.08: r_}))
+    samp.append(dict(d=d_, state="震盪", sc=70, streak=1, nh=True, ld1=True, r={0.04: -2.0, 0.06: -2.0, 0.08: -2.0}))
+m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
+with contextlib.redirect_stdout(io.StringIO()):
+    out = m.optimize_strategy(samp, tdays, write=True)
+pb = out["policy"]["多頭"]
+check("多頭挑到高分、只允許第一根漲停", pb["on"] and pb["min_score"] >= 55 and pb["max_streak"] == 1)
+check("震盪全部虧損 → 不出手", out["policy"]["震盪"]["on"] is False)
+m.STRAT = m.load_strategy()
+check("policy() 讀到機制檔；空頭一律不買", m.policy("多頭")["max_streak"] == 1 and not m.policy("震盪")["on"] and not m.policy("空頭")["on"])
+hist = [bar(D(2026, 7, 1) + datetime.timedelta(days=k), 100, 101, 99, 100.0 + k * 0.2) for k in range(80)]
+hist.append(bar(hist[-1]["d"] + datetime.timedelta(days=1), 117, 127.5, 116, 127.5, 5000000))
+I = m.indicators(hist, None)
+e_ = m.evaluate("9999", "測試", I, {}, {"state": "震盪"}, I["date"])
+check("震盪不出手時不列買進候選、也不進減量名單", e_["verdict"] != "買進候選" and not m.mark_reduce([e_], {"state": "震盪"}))
+m.STRAT = {}
+e_ = m.evaluate("9999", "測試", I, {}, {"state": "震盪"}, I["date"])
+check("沒有機制檔時維持舊規則（74 分漲停股在震盪進減量名單）", e_["score"] >= 45 and bool(m.mark_reduce([e_], {"state": "震盪"})))
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

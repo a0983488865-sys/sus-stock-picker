@@ -576,6 +576,30 @@ def load_holidays():
 def is_trading_day(d):
     return d.weekday() < 5 and d not in HOLIDAYS
 
+# ---------------------------------------------------------------- 每週自動優化的機制（data/strategy.json）
+# 每週六的「每週自動優化」workflow 用最近 240 個交易日回測一組參數組合，分多頭／震盪各挑勝率最高、
+# 而且在最近 40 個交易日驗證也過關的一組，寫進 data/strategy.json；每日清單和盤中版讀它決定買進候選。
+# 沒有這個檔（或讀不到）就用下面的預設＝2026-12-16 以前的固定規則。空頭照書上規則不買進。
+DEFAULT_POLICY = dict(on=True, min_score=45, max_streak=3, need_high=False, tp=0.06)
+STRAT_PATH = os.path.join(HERE, "data", "strategy.json")
+
+def load_strategy():
+    try:
+        with open(STRAT_PATH, encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) and isinstance(st.get("policy"), dict) else {}
+    except Exception:
+        return {}
+
+STRAT = load_strategy()
+
+def policy(state):
+    """這個大盤狀態本週用的參數；空頭一律不買進"""
+    if state == "空頭":
+        return dict(DEFAULT_POLICY, on=False)
+    p = (STRAT.get("policy") or {}).get(state or "多頭")
+    return dict(DEFAULT_POLICY, **p) if isinstance(p, dict) else dict(DEFAULT_POLICY)
+
 # ---------------------------------------------------------------- 規則判斷（核心）
 def evaluate(code, name, I, disp, M, today):
     """回傳 dict(score, verdict, reasons, warns, buy, stop, take)"""
@@ -679,7 +703,7 @@ def evaluate(code, name, I, disp, M, today):
     # ---- 結論
     if X:
         verdict = "避開"
-    elif sc >= 45 and not I["left_mountain"]:
+    elif sc >= min(45, policy(M.get("state")).get("min_score", 45)) and not I["left_mountain"]:
         verdict = "買進候選"
     elif sc >= 20:
         verdict = "觀察"
@@ -687,15 +711,23 @@ def evaluate(code, name, I, disp, M, today):
         verdict = "不符合"
     if M.get("state") == "空頭" and verdict == "買進候選":
         verdict = "觀察"
-    # v2 濾網（240 天回測驗證）：收漲停鎖住、連續漲停不超過 3 根、大盤多頭，才列買進候選
+    # 濾網：收漲停、分數門檻、連續漲停上限、要不要破一年新高——參數依大盤狀態取自每週自動優化的機制
     if verdict == "買進候選":
+        P = policy(M.get("state"))
         why = []
         if not I["limit_up"]:
             why.append("今天沒有收在漲停（回測：沒收漲停的隔天勝率只有約五成）")
-        if I["lu_streak"] > 3:
-            why.append("已連續 %d 根漲停，隔天跌停風險變高（回測約 8~13%%）" % I["lu_streak"])
+        if sc < P["min_score"]:
+            why.append("分數 %d 未達本週門檻 %d 分" % (sc, P["min_score"]))
+        if I["lu_streak"] > P["max_streak"]:
+            why.append("已連續 %d 根漲停，超過本週上限 %d 根（隔天跌停風險變高）" % (I["lu_streak"], P["max_streak"]))
+        if P["need_high"] and not I["new_high_250"]:
+            why.append("本週機制要求破一年新高")
         if M.get("state") not in (None, "多頭"):
-            why.append("大盤不是多頭（回測：震盪盤隔天跌停機率加倍）")
+            if P["on"]:
+                why.append("大盤不是多頭（回測：震盪盤隔天跌停機率加倍）")
+            else:
+                why.append("大盤%s：本週機制在這種盤不出手（回測或最近驗證勝率不夠）" % M.get("state"))
         if why:
             verdict = "觀察"
             W.extend("濾網：" + w for w in why)
@@ -894,7 +926,7 @@ RULES_HTML = """
 <b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
 <b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（接近高點或近 20 天漲停 2 次以上，且沒有跌不停、距一年高點 30% 以內；連續處置 +5）、處置股明天出關 +10、後天出關 +6；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
 <b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10（網頁上每條扣分前面都寫了分數）。大盤狀態不扣分，只決定能不能列買進候選（2026-12-11 起）。<br>
-<b>結論</b>：分數 ≥45、沒有排除條件，而且通過 v2 濾網（今天收漲停、連續漲停不超過 3 根、大盤多頭）→ 買進候選；20~44 → 觀察；有排除條件 → 避開。<br>
+<b>結論</b>：沒有排除條件、今天收漲停，而且符合「本週機制」的分數門檻、連續漲停上限（預設 45 分、3 根，每週六依回測自動調整，見上方「本週機制」）→ 買進候選；大盤多頭正常做、震盪減量、空頭不買；20 分以上沒過濾網 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
 <b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
 <b>⚠ 以下幾段是 2026-12-09 的一次性研究數字，不會隨回測自動更新，而且回測只含現存股票、勝率可能高估。</b><br><b>短線還是波段（已驗證）</b>：我回測了 4 種波段策略（趨勢跟隨站上季線、箱型突破口字法、動能輪動、強勢股抱牢用書中出場），在 240 天裡都不如短線尾盤隔日沖：波段勝率只有 25%~44%，平均每天報酬 0.04%~0.23%，短線多頭時每筆 +3%。所以模型以短線為主，依大盤狀態顯示「現在適合」的做法。<br><b>美股（已驗證）</b>：前一晚費城半導體指數跌超過 3% 時，盤中尾盤版會提醒減量（回測勝率降到約 65%、隔天跌停機率約 8%）。「持有那晚美股大跌就開盤先賣」「大漲就多抱一天」回測都沒有比較好，所以沒採用。<br><b>族群比價（已驗證）</b>：每檔候選會顯示所屬族群今天的平均漲幅、同族群漲停股。240 天回測：族群同步走強（平均漲 2% 以上）的候選，尾盤買勝率約 76%；族群下跌時約 68%，所以族群只當參考、不當門檻。書中「同族群一檔漲停、隔天買沒漲的落後股」我也用 240 天、14 萬筆資料測過：扣掉手續費和稅後平均是虧損（相關性最高的配對也只是打平），所以<b>沒有</b>放進買進訊號。<br><b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
@@ -1165,11 +1197,12 @@ def update_paper(evals, sdate, state=None):
             b2 = next_bar(bars, b1["d"])
             if not b2 or b2["d"] > today:
                 continue
-            tp = round_down_tick(o["buy"] * (1 + PAPER_TP))
+            tpr = o.get("tp", PAPER_TP)
+            tp = round_down_tick(o["buy"] * (1 + tpr))
             if b2["o"] >= tp:
                 o["sell"] = b2["o"]; o["how"] = "開盤達標"
             elif b2["h"] >= tp:
-                o["sell"] = tp; o["how"] = "盤中 +%d%% 賣" % round(PAPER_TP * 100)
+                o["sell"] = tp; o["how"] = "盤中 +%d%% 賣" % round(tpr * 100)
             else:
                 o["sell"] = b2["c"]; o["how"] = "收盤賣"
             o["d2"] = str(b2["d"]); o["st"] = "closed"
@@ -1210,6 +1243,11 @@ def update_paper(evals, sdate, state=None):
                                       st="filled", sell=e["I"]["c"], mode="S"))
         if sh:
             log("模擬單S：今天做空試跑 %s" % "、".join("%s %s" % (e["code"], e["name"]) for e in sh[:PAPER_S_MAX]))
+    # 新記的 A/AR/B 單記下本週機制的停利 %（之後換機制也不影響已經記的單）
+    _tp = policy(state if state in ("多頭", "震盪") else "多頭")["tp"]
+    for o in led["orders"]:
+        if o["d0"] == str(today) and o.get("mode") in ("A", "AR", "B") and "tp" not in o:
+            o["tp"] = _tp
     led["updated"] = str(today)
     def summ(mode):
         closed = [o for o in led["orders"] if o["st"] == "closed" and o.get("mode", "B") == mode]
@@ -1548,6 +1586,47 @@ def long_0050_stats(start=datetime.date(2014, 1, 1)):
                 hold_cagr=(hold[-1] ** (1 / yrs) - 1) * 100, hold_mdd=mdd(hold),
                 sw_cagr=(sw[-1] ** (1 / yrs) - 1) * 100, sw_mdd=mdd(sw), switches=switches)
 
+def strategy_html(M):
+    """網頁卡片：本週自動優化選出的機制、驗證成績、每月成績、換機制紀錄"""
+    h = html.escape
+    st_now = M.get("state")
+    P = ["<h2 id='strategy'>本週機制（每週六自動優化）</h2><div class='card'>"]
+    if not STRAT:
+        P.append("<p>還沒有自動優化的結果，先用固定規則：分數 45 分以上、今天收漲停、連續漲停不超過 3 根、隔天 +6%% 停利；多頭正常做、震盪減量、空頭不買。</p></div>")
+        return "".join(P)
+    P.append("<p class='small'>每週六用最近 %s ~ %s 的資料回測多組參數，多頭、震盪各挑勝率最高、而且在最近一段時間（%s 起）驗證也過關的一組；"
+             "新參數要明顯比現行好才換，避免只是碰巧。空頭照書上規則不買進。最近一次更新：%s。</p>" % (
+                 h(STRAT["period"][0]), h(STRAT["period"][1]), h(STRAT.get("valid_from", "")), h(STRAT.get("updated", ""))))
+    P.append("<table><tr><th>大盤</th><th>本週做法</th><th>挑選期成績</th><th>最近驗證</th><th>說明</th></tr>")
+    for st in ("多頭", "震盪", "空頭"):
+        pol = policy(st); S_ = (STRAT.get("stats") or {}).get(st) or {}
+        tr, va = S_.get("train") or {}, S_.get("valid") or {}
+        how = ("分數 ≥%d、連續漲停 ≤%d 根、%s、隔天 +%d%% 停利%s" % (pol["min_score"], pol["max_streak"], "要破一年新高" if pol["need_high"] else "不必破新高",
+               round(pol["tp"] * 100), "（減量）" if st == "震盪" else "")) if pol["on"] else "不出手"
+        f = lambda x: ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (x["n"], x["win"], x["avg"])) if x.get("n") else "—"
+        P.append("<tr%s><td><b>%s</b>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='small'>%s</td></tr>" % (
+            " style='background:#fff8e1'" if st == st_now else "", st, "（今天）" if st == st_now else "", h(how),
+            f(tr) if st != "空頭" else "—", f(va) if st != "空頭" else "—", h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else ""))))
+    P.append("</table>")
+    mon = STRAT.get("monthly") or {}
+    months = sorted(set(m for st in mon for m in mon[st]))[-12:]
+    if months:
+        P.append("<details><summary>每月成績（用本週參數回看，勝率開始變差就代表機制在失效）</summary><table><tr><th>月份</th><th>多頭</th><th>震盪</th></tr>")
+        for m in months[::-1]:
+            cell = lambda st: (lambda x: ("%d 筆 %.0f%% %+.2f%%" % (x["n"], x["win"], x["avg"])) if x and x.get("n") else "—")((mon.get(st) or {}).get(m))
+            P.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(m), cell("多頭"), cell("震盪")))
+        P.append("</table></details>")
+    hist = STRAT.get("history") or []
+    if hist:
+        P.append("<details><summary>換機制紀錄</summary><ul>")
+        for x in hist[::-1][:12]:
+            pol = x.get("policy") or {}
+            P.append("<li>%s %s：%s（%s）</li>" % (h(x.get("date", "")), h(x.get("state", "")),
+                     h(("分數≥%s、連漲停≤%s根、%s、+%s%%停利" % (pol.get("min_score"), pol.get("max_streak"), "要新高" if pol.get("need_high") else "不必新高", round((pol.get("tp") or 0) * 100))) if pol.get("on") else "不出手"), h(x.get("why", ""))))
+        P.append("</ul></details>")
+    P.append("</div>")
+    return "".join(P)
+
 def core_html(M, led):
     """0050 核心 + 短線衛星 配置建議"""
     h = html.escape
@@ -1717,7 +1796,11 @@ def run_site(outdir, workers=4):
         chtml = core_html(M, led)
     except Exception as ex:
         log("⚠ 資金配置區失敗：%s" % ex); chtml = ""
-    page = page.replace("<h2>大盤判斷</h2>", chtml + "<h2>大盤判斷</h2>", 1)
+    try:
+        shtml = strategy_html(M)
+    except Exception as ex:
+        log("⚠ 本週機制區失敗：%s" % ex); shtml = ""
+    page = page.replace("<h2>大盤判斷</h2>", chtml + shtml + "<h2>大盤判斷</h2>", 1)
     # 配置狀態變化通知（交給晚上的通知排程讀 log）
     try:
         mk = locals().get("mk") or dict(date=str(sdate), state=M["state"])
@@ -2260,6 +2343,82 @@ def research_swing(data, alld, test_days, states, cands):
             px = bars[i + 1]["o"]; xo = bars[j1 + 1]["o"] if j1 + 1 < len(bars) else bars[j1]["c"]
             print("SW,動能輪動,%s,%s,%s,%.2f,%d,1" % (d0, cd, states.get(d0, "?"), (xo / px - 1 - COST) * 100, j1 - i), flush=True)
 
+OPT_TPS = (0.04, 0.06, 0.08)
+OPT_GRID = dict(min_score=(35, 45, 55, 65), max_streak=(1, 2, 3), need_high=(False, True), tp=OPT_TPS)
+OPT_VALID_DAYS = 40      # 最近幾個交易日當驗證期（挑參數時不看）
+OPT_MIN_N = 30           # 挑選期至少幾筆
+OPT_MIN_VN = 8           # 驗證期至少幾筆
+OPT_MIN_AVG = 0.8        # 平均每筆至少賺幾 %（已扣成本）
+OPT_MIN_VWIN = 55        # 驗證期勝率至少幾 %
+OPT_SWITCH = 2.0         # 新參數的挑選期勝率要比現行參數高幾個百分點才換（避免每週跳來跳去）
+
+def _opt_stats(rows, P):
+    sel = [x for x in rows if x["sc"] >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]) and P["tp"] in x["r"]]
+    n = len(sel)
+    if not n:
+        return dict(n=0, win=0.0, avg=0.0, ld=0.0)
+    rs = [x["r"][P["tp"]] for x in sel]
+    return dict(n=n, win=round(sum(1 for r in rs if r > 0) * 100 / n, 1), avg=round(sum(rs) / n, 2), ld=round(sum(x["ld1"] for x in sel) * 100 / n, 1))
+
+def optimize_strategy(samples, test_days, write=False):
+    """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
+    門檻：挑選期 ≥OPT_MIN_N 筆、平均 ≥OPT_MIN_AVG%；驗證期（最近 OPT_VALID_DAYS 天）≥OPT_MIN_VN 筆、勝率 ≥OPT_MIN_VWIN%、平均 >0。
+    現行參數仍過關時，新參數挑選期勝率要高 OPT_SWITCH 個百分點以上才換。沒有任何一組過關 → 這種盤不出手。"""
+    import itertools
+    cut = test_days[-OPT_VALID_DAYS] if len(test_days) > OPT_VALID_DAYS else test_days[0]
+    old = load_strategy()
+    now = str(tw_now().date())
+    out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), policy={}, stats={},
+               monthly={}, history=list(old.get("history") or [])[-30:])
+    keys = list(OPT_GRID)
+    combos = [dict(zip(keys, v)) for v in itertools.product(*(OPT_GRID[k] for k in keys))]
+    log("")
+    log("==== 每週自動優化（%s ~ %s，驗證期從 %s 起；%d 組參數 × 多頭/震盪）====" % (test_days[0], test_days[-1], cut, len(combos)))
+    for st in ("多頭", "震盪"):
+        rows = [x for x in samples if x["state"] == st]
+        tr = [x for x in rows if x["d"] < cut]; va = [x for x in rows if x["d"] >= cut]
+        def ok(P):
+            a, b = _opt_stats(tr, P), _opt_stats(va, P)
+            good = a["n"] >= OPT_MIN_N and a["avg"] >= OPT_MIN_AVG and b["n"] >= OPT_MIN_VN and b["win"] >= OPT_MIN_VWIN and b["avg"] > 0
+            return good, a, b
+        cands = []
+        for P in combos:
+            good, a, b = ok(P)
+            if good:
+                cands.append((a["win"], a["avg"], P, a, b))
+        cands.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        cur = dict(DEFAULT_POLICY, **((old.get("policy") or {}).get(st) or {}))
+        cur_ok, ca, cb = ok(cur)
+        if cands:
+            best = cands[0]
+            if cur.get("on") and cur_ok and best[0] < ca["win"] + OPT_SWITCH:
+                chosen, a, b, why = dict(cur, on=True), ca, cb, "現行參數仍過關，新組合沒有明顯比較好，維持不變"
+            else:
+                chosen, a, b, why = dict(best[2], on=True), best[3], best[4], "挑選期勝率最高且最近驗證過關"
+        else:
+            chosen, a, b, why = dict(cur, on=False), ca, cb, "沒有任何一組參數在挑選期和最近驗證都過關 → 這種盤不出手"
+        out["policy"][st] = chosen
+        out["stats"][st] = dict(train=a, valid=b, why=why, samples=len(rows), passed=len(cands))
+        log("OPT %s：%s｜%s｜挑選期 %d筆 勝率%.0f%% 平均%+.2f%%｜驗證期 %d筆 勝率%.0f%% 平均%+.2f%%｜過關組合 %d" % (
+            st, "出手" if chosen["on"] else "不出手", "分數≥%d、連漲停≤%d根、%s、停利+%d%%" % (chosen["min_score"], chosen["max_streak"], "要破一年新高" if chosen["need_high"] else "不必破新高", round(chosen["tp"] * 100)),
+            a["n"], a["win"], a["avg"], b["n"], b["win"], b["avg"], len(cands)))
+        for t in cands[:5]:
+            log("   候選：%s → 挑選期 %d筆 %.0f%% %+.2f%%｜驗證期 %d筆 %.0f%% %+.2f%%" % (t[2], t[3]["n"], t[3]["win"], t[3]["avg"], t[4]["n"], t[4]["win"], t[4]["avg"]))
+        # 每月成績（用這週選出的參數；看機制是不是開始失效）
+        mon = {}
+        for x in rows:
+            mon.setdefault(str(x["d"])[:7], []).append(x)
+        out["monthly"][st] = {m: _opt_stats(v, dict(chosen)) for m, v in sorted(mon.items())}
+        if (old.get("policy") or {}).get(st) != chosen:
+            out["history"].append(dict(date=now, state=st, policy=chosen, why=why))
+    print("STRATJSON " + json.dumps(out, ensure_ascii=False), flush=True)
+    if write:
+        os.makedirs(os.path.dirname(STRAT_PATH), exist_ok=True)
+        with open(STRAT_PATH, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=1)
+        log("已寫入 %s" % STRAT_PATH)
+    return out
+
 COST_SHORT = 0.0067   # 融券放空來回：手續費 0.1425%×2 + 證交稅 0.3% + 借券費約 0.08%
 COST_DT = 0.0044      # 現股當沖先賣後買：手續費 0.1425%×2 + 當沖證交稅 0.15%
 
@@ -2390,6 +2549,7 @@ def run_backtest(days=60, workers=4, outdir=None):
         return out
     log("處置股歷史：%d 筆（%d 檔）" % (len(drecs), len(dby)))
     dispn = 0
+    opt_samples = []
     locked = dict(A_buy=0, A_sell=0, B_buy=0, B_sell=0)
     regime = {}
     for d in test_days:
@@ -2437,9 +2597,9 @@ def run_backtest(days=60, workers=4, outdir=None):
             st["n"] += 1; st["up"] += r1 > 0; st["h6"] += h1 >= 6; st["c6"] += r1 >= 6; st["lu"] += lu1
             st["ld"] += is_limit_down(bars[i]["c"], nb); st["r1"] += r1; st["r5"] += r5
             c0 = bars[i]["c"]
-            def sell_from(k, entry):
+            def sell_from(k, entry, tp=0.06):
                 """第 k 根賣：+6% 停利或收盤賣；若當天一字跌停鎖死賣不掉，順延到下一天開盤（不假設成交）"""
-                tp_ = entry * 1.06; stuck = 0
+                tp_ = entry * (1 + tp); stuck = 0
                 while k < len(bars):
                     bk, pk = bars[k], bars[k - 1]
                     if is_limit_down(pk["c"], bk) and bk["h"] <= bk["l"]:
@@ -2473,6 +2633,16 @@ def run_backtest(days=60, workers=4, outdir=None):
                         ro = (sp / nb["o"] - 1 - COST) * 100
                         st["ro"] += ro; st["wo"] += ro > 0; st["nbb"] += 1
                         if stk and e["verdict"] == "買進候選": locked["B_sell"] += 1
+            # 每週自動優化用的樣本：沒排除、沒左邊有山、今天收漲停、尾盤買得到的
+            if not e["excl"] and not I["left_mountain"] and I["limit_up"] and not a_lock:
+                rets = {}
+                for tp_k in OPT_TPS:
+                    sp_, _ = sell_from(i + 1, c0, tp_k)
+                    if sp_ is not None:
+                        rets[tp_k] = (sp_ / c0 - 1 - COST) * 100
+                if rets:
+                    opt_samples.append(dict(d=d, state=state, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]),
+                                            ld1=bool(is_limit_down(c0, nb)), r=rets))
             # 各大盤狀態下「不看大盤濾網時會是買進候選」的 A 成績（給網頁「現在適合」用）
             mf = [w_ for w_ in e["warns"] if w_.startswith("濾網：")]
             pre = e["verdict"] == "買進候選" or (e["verdict"] == "觀察" and mf and all("大盤不是多頭" in w_ for w_ in mf))
@@ -2497,6 +2667,11 @@ def run_backtest(days=60, workers=4, outdir=None):
         research_extra(data, alld, test_days)
     if os.environ.get("SUS_SWING") == "1":
         research_swing(data, alld, test_days, states, cands)
+    if os.environ.get("SUS_OPT") == "1":
+        try:
+            optimize_strategy(opt_samples, test_days, os.environ.get("SUS_OPT_WRITE") == "1")
+        except Exception:
+            log("⚠ 自動優化失敗：%s" % traceback.format_exc()[-400:])
     if os.environ.get("SUS_SHORT", "1") == "1":
         try:
             research_short(data, test_days, states, tw)
@@ -2537,6 +2712,10 @@ def run_backtest(days=60, workers=4, outdir=None):
                 regime={k_: dict(n=g_["n"], w=round(g_["w"] * 100 / g_["n"], 1), r=round(g_["r"] / g_["n"], 2), ld=round(g_["ld"] * 100 / g_["n"], 1))
                         for k_, g_ in regime.items() if g_["n"]})
     print("BTJSON " + json.dumps(summ, ensure_ascii=False), flush=True)
+    if os.environ.get("SUS_OPT_WRITE") == "1":
+        with open(os.path.join(HERE, "backtest_summary.json"), "w", encoding="utf-8") as f:
+            json.dump(summ, f, ensure_ascii=False, indent=1)
+        log("已更新 backtest_summary.json")
     log("")
     log("最近 15 筆買進候選：")
     for r in rows[-15:]:

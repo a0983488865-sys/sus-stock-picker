@@ -810,7 +810,12 @@ def evaluate(code, name, I, disp, M, today):
         sup = I["ath"] if I["new_ath"] else I["high_250"]
         stop.append("突破後舊高 %s 變支撐，收盤跌回其下方而且收不回 → 先賣一半" % fmt(sup))
     stop.append("跌停一定賣；連續漲停後打開要賣")
-    take = ["+20%% (%s) 起開始停利；+25%% (%s) 拔 1/3、+30%% (%s) 再拔 1/3，剩 1/3 長抱"
+    take = []
+    if verdict in ("買進候選", "觀察") and I["limit_up"]:
+        _tp = policy(M.get("state") if M.get("state") in ("多頭", "震盪") else "多頭")["tp"]
+        take.append("短線隔日沖（13:25 尾盤買進的話）：明天掛 +%d%% 賣（%s），開盤就超過就開盤賣；沒碰到收盤前賣；跌停一定賣"
+                    % (round(_tp * 100), fmt(round_down_tick(c * (1 + _tp)))))
+    take += ["若改成長抱：+20%% (%s) 起開始停利；+25%% (%s) 拔 1/3、+30%% (%s) 再拔 1/3，剩 1/3 長抱"
             % (fmt(round_down_tick(cost * 1.2)), fmt(round_down_tick(cost * 1.25)), fmt(round_down_tick(cost * 1.3)))]
     if I["lvl_above"]:
         L = I["lvl_above"]
@@ -890,6 +895,12 @@ def bt_regime_note(st):
         return "（尚無回測數字）" + REGIME[st][1]
     return ("回測 %s~%s：大盤%s時，最強漲停股（不看大盤濾網）尾盤買、隔天 +6%% 或收盤賣，勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）、隔天跌停 %.0f%%，樣本 n=%d 筆。"
             "已排除一字漲停買不到的、含處置股加分。⚠ %s。%s") % (bt["period"][0], bt["period"][1], st, g["w"], g["r"], g["ld"], g["n"], BT_CAVEAT, REGIME[st][1])
+
+def sell_rule_text(state):
+    """隔天賣法（跟著本週機制的停利），盤中版說明和通知共用"""
+    P = policy(state if state in ("多頭", "震盪") else "多頭")
+    tp = round(P["tp"] * 100)
+    return "隔天賣法：掛買價 +%d%% 賣（本週機制），開盤就超過就開盤賣；沒碰到就收盤前賣；跌停一定賣。" % tp
 
 def bt_cand_note():
     bt = load_bt(); c = bt.get("cand") or {}
@@ -2464,7 +2475,7 @@ def run_intraday(outdir):
     except Exception as ex:
         log("⚠ 通知文字產生失敗：%s" % ex)
     note = ("<b>盤中尾盤版（資料時間 %s %s）</b><br>這是盤中價格算出的清單，<b>不是收盤價</b>。用法（書中尾盤隔日沖）："
-            "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
+            "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；" + sell_rule_text(M.get("state")).replace("%", "%%")
             + bt_cand_note().replace("%", "%%") + "請先用 3 成資金或零股。"
             "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now) + "</div>" + RERUN_HTML + "<div>"
     page = render("小誠誠短線選股模型 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)

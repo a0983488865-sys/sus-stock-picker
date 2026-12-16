@@ -1458,7 +1458,7 @@ def eval_to_dict(e):
 
 SEARCH_HTML = """
 <h2 id='search'>查詢個股（全市場）</h2><div class='card'>
-<input id='q' type='search' autocomplete='off' placeholder='輸入代號或名稱，例如 2330 或 台積電' style='width:min(320px,70vw)'> <button id='go'>查詢</button>
+<input id='q' type='search' autocomplete='off' placeholder='代號或名稱，例如 2330、台積電、00632R' autocapitalize='characters' autocorrect='off' spellcheck='false' style='width:min(320px,70vw)'> <button id='go'>查詢</button>
 <div id='res' style='margin-top:10px'>載入全市場資料中…</div></div>
 <script>
 {
@@ -1470,12 +1470,17 @@ function show(){
   const q=document.getElementById('q').value.trim(); const box=document.getElementById('res');
   if(!DATA){box.textContent='資料還在載入，請稍等';return}
   if(!q){box.textContent='';return}
-  const hits=DATA.stocks.filter(d=>d.code===q||d.code.startsWith(q)&&/^[0-9]+$/.test(q)&&q.length>=3||d.name.includes(q)).slice(0,5);
-  if(!hits.length){box.textContent='找不到 '+q+'（可能今天成交太少或不是普通股）';return}
+  const Q=q.toUpperCase();
+  const hits=DATA.stocks.filter(d=>d.code===Q||d.code.startsWith(Q)&&/^[0-9]+$/.test(Q)&&Q.length>=3||d.name.includes(q)).slice(0,5);
+  const eh=Object.entries(DATA.etf||{}).filter(([c,a])=>c===Q||(c.startsWith(Q)&&Q.length>=4)||String(a[0]).includes(q)).slice(0,5);
+  if(!hits.length&&!eh.length){box.textContent='找不到 '+q+'（可能今天成交太少或代號錯誤）';return}
+  const eHtml=eh.map(([c,a])=>{const p=a[2];return '<div class="card"><b style="font-size:18px">'+esc(c)+' '+esc(a[0])+'</b> 收 '+esc(a[1])+
+   (p==null?'':' <span class="'+(p>0?'up':p<0?'dn':'')+'">'+(p>0?'+':'')+esc(p)+'%</span>')+' <span class="tag t-no">ETF</span>'+
+   '<div class="small">ETF 不套用選股評分（書中規則是挑個股）。'+(/^00\d+R$/.test(c)?'這是反向 ETF：大盤跌它漲，適合 0050 跌破 200 日線時短期避險，長抱會耗損。':'')+'可以加進「我的投資組合」追蹤。</div></div>';}).join('');
   box.innerHTML=hits.map(d=>'<div class="card"><b style="font-size:18px">'+esc(d.code)+' '+esc(d.name)+'</b> 收 '+esc(d.c)+
    ' <span class="'+(d.p>0?'up':d.p<0?'dn':'')+'">'+(d.p>0?'+':'')+esc(d.p)+'%</span> <span class="tag '+(vc[d.v]||'t-no')+'">'+esc(d.v)+'</span> '+esc(d.s)+' 分'+
    ul('加分理由',d.r)+ul('排除（避開）',d.x,'ex')+ul('注意',d.w,'warn')+ul('買點（明天）',d.b)+
-   (d.v==='避開'?'':ul('停損',d.st)+ul('停利／賣出',d.tk))+'<div class="small">'+esc(d.m)+'</div></div>').join('');
+   (d.v==='避開'?'':ul('停損',d.st)+ul('停利／賣出',d.tk))+'<div class="small">'+esc(d.m)+'</div></div>').join('')+eHtml;
 }
 document.getElementById('go').addEventListener('click',show);
 const qi=document.getElementById('q'); let comp=false;
@@ -2143,7 +2148,7 @@ def run_site(outdir, workers=4):
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
         json.dump(dict(date=d, market=dict(state=M.get("state"), advice=M.get("advice")),
                        core=dict(p=CORE_STATE.get("p"), m200=CORE_STATE.get("m200")),   # 0050 收盤與 200 日線（給「我的投資組合」的核心部位用）
-                       etf={c: [x.get("name") or c, x["c"]] for c, x in snap.items() if c.startswith("00") and x.get("c")},
+                       etf={c: [x.get("name") or c, x["c"], round(x["pct"], 2) if x.get("pct") is not None else None] for c, x in snap.items() if c.startswith("00") and x.get("c")},
                        long=longs, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
     log("網站已輸出到 %s" % outdir)
 

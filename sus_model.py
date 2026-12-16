@@ -2332,6 +2332,8 @@ def keep_pages_files(outdir, names):
             req = urllib.request.Request(PAGES_URL + n, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=25) as r:
                 data = r.read()
+            if n.endswith(".html"):  # 舊版頁面拿掉作者姓名（12/16 使用者要求）
+                data = re.sub("（依[^）]{0,12}選股術規則）".encode("utf-8"), b"", data)
             with open(os.path.join(outdir, n), "wb") as f:
                 f.write(data)
         except Exception as e:

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多元思維模型轉換器</title>
+<meta name="claude:search" content="把 YouTube、Podcast 的網址、逐字稿或重點筆記貼進來，用多元思維模型（格柵理論）拆解，轉成可以實際執行的行動、檢查清單和 7 天實驗。版面是一張依學科排列的思維模型格柵，用過的模型會亮起來，下方有分析結果和收藏庫，可以追蹤每個行動有沒有效。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700;800&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#e7e4df,#171513);--panel:light-dark(#ffffff,#221f1c);--ink:light-dark(#141210,#eeeae4);
+--mute:light-dark(#5d5852,#a8a198);--line:light-dark(#141210,#eeeae4);--soft:light-dark(#d4d0c9,#3a3530);
+--brick:light-dark(#c8371e,#ff6a4d);--brickbg:light-dark(#f6ddd6,#3d1f19)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Schibsted Grotesk","Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Schibsted Grotesk","Noto Sans TC",sans-serif;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,5vw,50px);font-weight:900;letter-spacing:-.01em}
+h2{font-size:clamp(24px,3vw,32px);font-weight:800}
+h3{font-size:18px;font-weight:700}
+.wrap{max-width:1240px;margin:0 auto;padding:0 clamp(16px,3vw,32px)}
+header{border-bottom:3px solid var(--line);padding:28px 0 20px}
+header p{margin:8px 0 0;color:var(--mute);max-width:70ch}
+nav.scroll{display:flex;gap:6px;padding:12px 0;overflow-x:auto}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:8px 14px;border:1.5px solid var(--line);border-radius:999px;font-size:15px}
+nav a:hover{background:var(--ink);color:var(--bg)}
+section{padding:28px 0;border-bottom:1px solid var(--soft)}
+.top{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px;align-items:start}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}}
+form{background:var(--panel);border:2px solid var(--line);padding:20px;display:grid;gap:14px}
+label{font-weight:700;font-size:15px;display:grid;gap:6px}
+label small{font-weight:400;color:var(--mute)}
+input,textarea,select{font:16px/1.5 inherit;font-family:inherit;color:var(--ink);background:var(--bg);border:1.5px solid var(--soft);padding:10px 12px;border-radius:4px;width:100%}
+textarea{resize:vertical}
+input:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:3px solid var(--brick);outline-offset:2px}
+button{font:600 16px/1 inherit;font-family:inherit;min-height:44px;padding:0 18px;border-radius:4px;border:2px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button.go{background:var(--brick);border-color:var(--brick);color:#fff;font-size:17px}
+button:disabled{opacity:.55;cursor:wait}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.hint{font-size:14px;color:var(--mute);margin:0}
+.status{font-size:15px;color:var(--brick);font-weight:600;min-height:1.4em;margin:0}
+/* lattice */
+.lat-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.lat{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:2px solid var(--line);border-left:2px solid var(--line)}
+@media(max-width:560px){.lat{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.col{border-right:2px solid var(--line);border-bottom:2px solid var(--line);padding:10px;background:var(--panel)}
+.col h3{font-size:15px;margin-bottom:8px;display:flex;justify-content:space-between;gap:6px}
+.col h3 span{color:var(--mute);font-weight:400}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{font-size:13px;line-height:1.3;padding:4px 8px;border:1.5px solid var(--soft);border-radius:3px;color:var(--mute);cursor:default}
+.chip.lib{border-color:var(--ink);color:var(--ink);font-weight:600}
+.chip.lib b{font-weight:800;margin-left:3px}
+.chip.now{background:var(--brick);border-color:var(--brick);color:#fff;font-weight:700}
+.key{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mute);margin-top:10px}
+.key i{display:inline-block;width:12px;height:12px;border:1.5px solid var(--soft);vertical-align:-1px;margin-right:4px}
+.key i.l{border-color:var(--ink)}.key i.n{background:var(--brick);border-color:var(--brick)}
+/* result */
+#result:empty{display:none}
+.verdict{background:var(--ink);color:var(--bg);padding:24px;margin:16px 0 24px}
+.verdict p{margin:0;font-size:clamp(20px,2.6vw,26px);font-weight:700;line-height:1.35}
+.verdict small{display:block;margin-top:10px;opacity:.75;font-size:14px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+@media(max-width:760px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.blk{margin-bottom:28px}
+.blk>h3{border-bottom:2px solid var(--line);padding-bottom:6px;margin-bottom:12px;font-size:20px}
+ol,ul{margin:0;padding-left:1.3em}li{margin:6px 0}
+li .ev{display:block;color:var(--mute);font-size:14px}
+.models{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.mcard{background:var(--panel);border:1.5px solid var(--line);padding:12px 14px}
+.mcard h4{margin:0 0 2px;font-size:17px}
+.mcard .d{font-size:13px;color:var(--brick);font-weight:700}
+.mcard p{margin:6px 0 0;font-size:15px}
+table{width:100%;border-collapse:collapse;background:var(--panel)}
+th,td{text-align:left;vertical-align:top;padding:10px;border-bottom:1px solid var(--soft);font-size:15px}
+th{border-bottom:2px solid var(--line);font-size:14px}
+td.a{font-weight:700}
+.st{min-height:36px;padding:0 10px;font-size:14px;border-width:1.5px;white-space:nowrap}
+.st[data-s="1"]{background:var(--brickbg);border-color:var(--brick)}
+.st[data-s="2"]{background:var(--ink);color:var(--bg)}
+.st[data-s="3"]{text-decoration:line-through;color:var(--mute)}
+.check label{font-weight:400;display:flex;gap:10px;align-items:flex-start;padding:6px 0}
+.check input{width:20px;height:20px;flex:none;margin-top:3px;accent-color:var(--brick)}
+.days{display:grid;gap:6px}
+.day{display:grid;grid-template-columns:56px minmax(0,1fr);gap:10px;align-items:start;background:var(--panel);padding:8px 10px;border-left:4px solid var(--brick)}
+.day b{color:var(--brick)}
+.src a{color:var(--brick);word-break:break-word}
+/* library */
+.lib-tools{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.lib-tools input{max-width:360px}
+.items{display:grid;gap:10px}
+.item{background:var(--panel);border:1.5px solid var(--soft);padding:14px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center}
+.item h4{margin:0;font-size:17px}
+.item p{margin:4px 0 0;font-size:14px;color:var(--mute)}
+.bar{height:8px;background:var(--soft);margin-top:8px;display:flex}
+.bar span{display:block;height:100%}
+.empty{color:var(--mute);padding:20px;border:1.5px dashed var(--soft);text-align:center}
+footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0;counter-reset:s;border:2px solid var(--line)}
+.how div{padding:14px;border-right:1px solid var(--soft);background:var(--panel)}
+.how b{display:block;font-size:16px;margin-bottom:4px}
+.how p{margin:0;font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--soft)}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:6.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;white-space:normal;color:var(--mute);font-weight:600}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:no-preference){.chip{transition:background .3s,border-color .3s}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>多元思維模型轉換器</h1>
+  <p>貼上 YouTube、Podcast 網址，或逐字稿、重點筆記。它會用查理·蒙格的「格柵」思維，把內容拆成不同學科的思維模型，再轉成你明天就能做、做完能驗證的行動。</p>
+</div></header>
+<div class="wrap"><nav class="scroll" aria-label="章節">
+  <a href="#make">轉換</a><a href="#result-sec">分析結果</a><a href="#library">收藏庫</a><a href="#how">怎麼運作</a>
+</nav></div>
+
+<main class="wrap">
+<section id="make">
+  <div class="top">
+    <form id="f">
+      <label>網址 <small>YouTube 或 Podcast 單集頁面（選填）</small>
+        <input id="url" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off"></label>
+      <label>內容 <small>逐字稿、字幕或你的重點筆記。有內容會準很多</small>
+        <textarea id="txt" rows="8" placeholder="例：講者說，好的生意要有定價權，漲價客戶也不會跑……"></textarea></label>
+      <div class="row">
+        <label for="file" style="display:inline"><small>或上傳字幕檔（.txt .srt .vtt .md）</small></label>
+        <input id="file" type="file" accept=".txt,.srt,.vtt,.md,text/plain" style="width:auto;border:0;padding:0;background:none">
+      </div>
+      <label>你的情境 <small>選填。寫你在做什麼，行動會針對你</small>
+        <textarea id="ctx" rows="2" placeholder="例：上班族，台股短線約 12 萬資金，想開一個副業"></textarea></label>
+      <div class="row">
+        <button class="go" id="go" type="submit">轉成應用模型</button>
+        <button type="button" id="demo">放一段範例</button>
+      </div>
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+      <p class="hint" id="note">只給網址時，會上網搜尋這一集的介紹和摘要來分析，準確度比不上原文；結果會標明根據哪種資料。</p>
+    </form>
+
+    <div>
+      <div class="lat-head"><h2>你的思維格柵</h2><span class="hint" id="latcount"></span></div>
+      <div class="lat" id="lat"></div>
+      <div class="key"><span><i></i>還沒用過</span><span><i class="l"></i>收藏庫裡用過（數字＝次數）</span><span><i class="n"></i>這一次用到</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="result-sec">
+  <div class="row" style="justify-content:space-between">
+    <h2>分析結果</h2>
+    <div class="row"><button type="button" id="copy" hidden>複製成筆記</button></div>
+  </div>
+  <div id="result"></div>
+  <p class="empty" id="noresult">還沒有分析。貼一段內容按「轉成應用模型」，或先按「放一段範例」看看。</p>
+</section>
+
+<section id="library">
+  <h2>收藏庫</h2>
+  <p class="hint" id="libnote">每次分析都會自動存起來。行動標成「有效／無效」，久了就知道哪些模型對你真的有用。</p>
+  <div class="lib-tools">
+    <input id="q" type="search" placeholder="搜尋標題、模型、行動">
+  </div>
+  <div class="items" id="items"></div>
+</section>
+
+<section id="how">
+  <h2 style="margin-bottom:14px">怎麼運作</h2>
+  <div class="how">
+    <div><b>1 讀內容</b><p>逐字稿、筆記、字幕檔；只有網址時上網找這集的摘要。</p></div>
+    <div><b>2 抓重點</b><p>挑出真正的主張，附上原文依據。</p></div>
+    <div><b>3 對上模型</b><p>從 8 個學科、48 個思維模型裡找出它用到的道理。</p></div>
+    <div><b>4 轉成行動</b><p>每個行動都有第一步、怎麼驗證、期限。</p></div>
+    <div><b>5 反過來想</b><p>列出會失敗的方式、講者沒講清楚的地方。</p></div>
+    <div><b>6 追蹤結果</b><p>標記有效或無效，格柵記住你用過什麼。</p></div>
+  </div>
+</section>
+</main>
+<footer class="wrap">分析由 Claude 產生，可能有錯，重要決定請自己查證。不是投資建議。</footer>
+
+<script>
+{
+const D=[
+ ["think","通用思考",["反過來想","第一性原理","能力圈","地圖不等於疆域","奧坎剃刀","檢查清單"]],
+ ["psy","心理學",["誘因偏誤","社會認同","確認偏誤","損失規避","承諾與一致","權威偏誤","錨定效應","過度自信"]],
+ ["eco","經濟學",["機會成本","供給與需求","比較優勢","邊際效用遞減","沉沒成本","稀缺"]],
+ ["math","數學與機率",["複利","期望值","均值回歸","冪律與80/20","貝氏更新","基本比率"]],
+ ["eng","物理與工程",["槓桿","臨界質量","安全邊際","冗餘備份","瓶頸","慣性"]],
+ ["bio","生物與演化",["天擇","生態位","適應","紅皇后效應","共生"]],
+ ["sys","系統思考",["回饋迴路","二階效應","臨界點","意外後果","Lollapalooza 效應"]],
+ ["biz","商業與策略",["護城河","規模經濟","網路效應","定價權","飛輪","代理問題"]]
+];
+const MODEL={};D.forEach(([k,n,ms])=>ms.forEach(m=>MODEL[m]=n));
+const ST=["待做","進行中","有效","無效"];
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let items=[],cur=null,db=null,uid=null,sample=null,canSearch=false;
+
+const LS='mm.items.v1';
+function lsLoad(){try{return JSON.parse(localStorage.getItem(LS)||'[]')}catch(e){return []}}
+function lsSave(){try{localStorage.setItem(LS,JSON.stringify(items))}catch(e){}}
+async function persist(it){
+  lsSave();
+  if(db&&uid){try{await db.collection('data/users/'+uid).doc(it.id).set(JSON.parse(JSON.stringify(it)))}catch(e){$('#libnote').textContent='雲端儲存失敗，先存在這台裝置。'}}
+}
+async function remove(id){
+  items=items.filter(x=>x.id!==id);lsSave();
+  if(db&&uid){try{await db.collection('data/users/'+uid).doc(id).delete()}catch(e){}}
+  renderLib();renderLat();
+}
+
+function counts(){const c={};items.forEach(it=>(it.r.models||[]).forEach(m=>{c[m.name]=(c[m.name]||0)+1}));return c}
+function renderLat(){
+  const c=counts(),now=new Set((cur?.r.models||[]).map(m=>m.name));
+  let used=0;
+  $('#lat').innerHTML=D.map(([k,n,ms])=>{
+    const u=ms.filter(m=>c[m]).length;used+=u;
+    return `<div class="col"><h3>${esc(n)}<span>${u}/${ms.length}</span></h3><div class="chips">${ms.map(m=>`<span class="chip${now.has(m)?' now':c[m]?' lib':''}" title="${esc(m)}">${esc(m)}${c[m]?`<b>${c[m]}</b>`:''}</span>`).join('')}</div></div>`}).join('');
+  const total=Object.keys(MODEL).length;
+  $('#latcount').textContent=`${used} / ${total} 個模型用過 · ${items.length} 篇分析`;
+}
+
+function md(it){
+  const r=it.r,L=[];
+  L.push('# '+(r.title||'分析'),'', '> '+(r.summary||''),'');
+  if(it.url)L.push('來源：'+it.url,'');
+  L.push('## 重點');(r.ideas||[]).forEach(x=>L.push('- '+x.point+(x.evidence?'（'+x.evidence+'）':'')));
+  L.push('','## 思維模型');(r.models||[]).forEach(m=>L.push('- **'+m.name+'**（'+m.discipline+'）：'+m.why));
+  L.push('','## 行動');(r.actions||[]).forEach((a,i)=>L.push(`- [${ST[it.st?.[i]||0]}] ${a.do}｜第一步：${a.first}｜驗證：${a.measure}｜期限：${a.when}`));
+  L.push('','## 反過來想');(r.inversion||[]).forEach(x=>L.push('- '+x));
+  L.push('','## 檢查清單');(r.checklist||[]).forEach(x=>L.push('- [ ] '+x));
+  L.push('','## 存疑');(r.doubts||[]).forEach(x=>L.push('- '+x));
+  if(r.experiment){L.push('','## 7 天實驗：'+(r.experiment.goal||''));(r.experiment.days||[]).forEach((d,i)=>L.push(`- 第${i+1}天：${d}`))}
+  return L.join('\n');
+}
+
+function renderResult(){
+  const box=$('#result');
+  if(!cur){box.innerHTML='';$('#noresult').hidden=false;$('#copy').hidden=true;return}
+  $('#noresult').hidden=true;$('#copy').hidden=false;
+  const r=cur.r,st=cur.st||{};
+  const srcs=(r.sources||[]).filter(s=>/^https:\/\//.test(s.url||''));
+  box.innerHTML=`
+  <div class="verdict"><p>${esc(r.summary)}</p><small>${esc(r.title)} · 根據：${esc(r.basis||'—')}${cur.sample?' · 範例內容':''}</small></div>
+  <div class="blk"><h3>現實應用：要做的事</h3>
+   <table class="stack"><thead><tr><th>領域</th><th>行動</th><th>第一步</th><th>怎麼驗證</th><th>期限</th><th>狀態</th></tr></thead><tbody>
+   ${(r.actions||[]).map((a,i)=>`<tr><td>${esc(a.area)}</td><td class="a">${esc(a.do)}</td><td>${esc(a.first)}</td><td>${esc(a.measure)}</td><td>${esc(a.when)}</td><td><button class="st" data-i="${i}" data-s="${st[i]||0}" type="button">${ST[st[i]||0]}</button></td></tr>`).join('')}
+   </tbody></table></div>
+  <div class="blk"><h3>用到的思維模型</h3><div class="models">
+   ${(r.models||[]).map(m=>`<div class="mcard"><span class="d">${esc(m.discipline)}${MODEL[m.name]?'':' · 新模型'}</span><h4>${esc(m.name)}</h4><p>${esc(m.why)}</p></div>`).join('')}
+  </div></div>
+  <div class="grid2">
+   <div class="blk"><h3>重點</h3><ol>${(r.ideas||[]).map(x=>`<li>${esc(x.point)}${x.evidence?`<span class="ev">依據：${esc(x.evidence)}</span>`:''}</li>`).join('')}</ol></div>
+   <div class="blk"><h3>反過來想：會怎麼失敗</h3><ul>${(r.inversion||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>
+   <div class="blk check"><h3>做決定前的檢查清單</h3>${(r.checklist||[]).map((x,i)=>`<label><input type="checkbox" data-c="${i}" ${cur.ck?.[i]?'checked':''}>${esc(x)}</label>`).join('')}</div>
+   <div class="blk"><h3>存疑：講得不清楚或要查證的</h3><ul>${(r.doubts||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>
+  </div>
+  ${r.experiment?`<div class="blk"><h3>7 天實驗：${esc(r.experiment.goal)}</h3><div class="days">${(r.experiment.days||[]).map((d,i)=>`<div class="day"><b>第${i+1}天</b><span>${esc(d)}</span></div>`).join('')}</div></div>`:''}
+  ${srcs.length?`<div class="blk src"><h3>參考來源</h3><ul>${srcs.map(s=>`<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title||s.url)}</a></li>`).join('')}</ul></div>`:''}`;
+}
+
+function renderLib(){
+  const q=$('#q').value.trim().toLowerCase();
+  const list=items.filter(it=>!q||JSON.stringify(it.r).toLowerCase().includes(q)).sort((a,b)=>b.created-a.created);
+  if(!list.length){$('#items').innerHTML=`<p class="empty">${items.length?'找不到符合的分析。':'收藏庫是空的。分析完會自動存在這裡。'}</p>`;return}
+  $('#items').innerHTML=list.map(it=>{
+    const n=(it.r.actions||[]).length||1,c=[0,0,0,0];(it.r.actions||[]).forEach((a,i)=>c[it.st?.[i]||0]++);
+    const d=new Date(it.created);
+    return `<div class="item"><div><h4>${esc(it.r.title||'未命名')}</h4>
+      <p>${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()} · ${(it.r.models||[]).map(m=>esc(m.name)).join('、')}</p>
+      <p>行動 ${n} 項：有效 ${c[2]}、無效 ${c[3]}、進行中 ${c[1]}、待做 ${c[0]}</p>
+      <div class="bar" aria-hidden="true"><span style="width:${c[2]/n*100}%;background:var(--ink)"></span><span style="width:${c[1]/n*100}%;background:var(--brick)"></span><span style="width:${c[3]/n*100}%;background:var(--mute)"></span></div></div>
+      <div class="row"><button type="button" data-open="${esc(it.id)}">打開</button><button type="button" data-del="${esc(it.id)}" aria-label="刪除">刪除</button></div></div>`}).join('');
+}
+
+function prompt(url,txt,ctx,web){
+  const list=D.map(([k,n,ms])=>n+'：'+ms.join('、')).join('\n');
+  return `你是查理·蒙格式的多元思維模型教練。任務：把一段 YouTube／Podcast／筆記的內容，拆解成多學科的思維模型，再轉成「現實中可以執行、可以驗證」的應用。用繁體中文（台灣用語）。
+
+${url?'網址：'+url+'\n':''}${txt?'內容（逐字稿或筆記）：\n"""\n'+txt.slice(0,60000)+'\n"""\n':''}${ctx?'使用者的情境：'+ctx+'\n':''}
+${!txt&&web?'沒有提供內容，請上網搜尋這個網址對應的影片／單集的標題、介紹、摘要或討論，根據找到的資料分析。找不到就照實說，不要編造內容。':''}${!txt&&!web?'沒有提供內容，也無法上網。只能根據網址本身推測，請在 basis 寫「僅憑網址推測」，並在 doubts 提醒使用者貼上逐字稿。':''}
+
+思維模型清單（優先從這裡挑，name 必須和清單完全一樣；真的需要清單外的模型才自創，最多 1 個）：
+${list}
+
+規則：
+- ideas：3～6 個核心主張，evidence 寫原文依據或時間點（沒有就留空字串，不要編）。
+- models：3～6 個最相關的模型，why 要具體說明這個內容「怎麼」用到這個道理，不要寫教科書定義。
+- actions：4～6 個行動，涵蓋不同領域（例如工作、投資理財、生意／產品、人際、健康、學習）；${ctx?'要針對使用者的情境。':''}do 要具體到明天能開始；first 是 15 分鐘內能做完的第一步；measure 是怎麼知道有沒有效（最好有數字）；when 是期限。
+- inversion：3～5 條「怎麼做一定會失敗」。
+- checklist：4～6 條做決定前要問自己的問題。
+- doubts：2～4 條講者講得模糊、可能有倖存者偏差、或需要查證的地方。
+- experiment：一個 7 天小實驗，days 剛好 7 個字串。
+- basis：寫「逐字稿」「筆記」「網路摘要」或「僅憑網址推測」其中一個。
+- sources：有上網搜尋才填 [{"title","url"}]，否則空陣列。
+
+只輸出 JSON，格式：
+{"title":"","basis":"","summary":"一句話講這個內容最值得帶走的道理","ideas":[{"point":"","evidence":""}],"models":[{"name":"","discipline":"","why":""}],"actions":[{"area":"","do":"","first":"","measure":"","when":""}],"inversion":[""],"checklist":[""],"doubts":[""],"experiment":{"goal":"","days":[""]},"sources":[{"title":"","url":""}]}`;
+}
+
+let busy=false;
+$('#f').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(busy)return;
+  const url=$('#url').value.trim(),txt=$('#txt').value.trim(),ctx=$('#ctx').value.trim();
+  if(!url&&!txt){$('#status').textContent='請貼上網址或內容。';return}
+  if(!sample){$('#status').textContent='這個檢視方式無法呼叫 Claude。請在 claude.ai 打開這個頁面。';return}
+  busy=true;$('#go').disabled=true;
+  const web=!txt&&!!url&&canSearch;
+  const t0=Date.now();const tick=setInterval(()=>{$('#status').textContent=`${web?'上網搜尋並':''}分析中… ${Math.round((Date.now()-t0)/1000)} 秒`},1000);
+  $('#status').textContent='分析中…';
+  try{
+    const opts={modelTier:'default'};if(web)opts.webSearch=true;
+    let r=await sample.json(prompt(url,txt,ctx,web),opts);
+    if(typeof r==='string')r=JSON.parse(r);
+    if(!r||!r.summary)throw {message:'回傳格式不對，請再試一次。'};
+    const it={id:'a'+Date.now().toString(36),created:Date.now(),url,ctx,r,st:{},ck:{}};
+    items.push(it);cur=it;
+    renderResult();renderLat();renderLib();persist(it);
+    $('#status').textContent='完成，已存到收藏庫。';
+    document.getElementById('result-sec').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+  }catch(err){
+    const c=err&&err.code;
+    $('#status').textContent=c==='rate_limited'?'用量暫時到上限，請過幾分鐘再試。':c==='not_granted'?'沒有取得呼叫 Claude 的權限。':('分析失敗：'+(err&&err.message||err));
+  }finally{clearInterval(tick);busy=false;$('#go').disabled=false}
+});
+
+$('#file').addEventListener('change',async e=>{
+  const f=e.target.files[0];if(!f)return;
+  let t=await f.text();
+  if(/\.(srt|vtt)$/i.test(f.name))t=t.split(/\r?\n/).filter(l=>l&&!/^\d+$/.test(l.trim())&&!/-->/.test(l)&&!/^WEBVTT/.test(l)).join(' ');
+  $('#txt').value=t;$('#status').textContent=`已讀入 ${f.name}（${t.length} 字）`;
+});
+
+$('#result').addEventListener('click',e=>{
+  const b=e.target.closest('.st');if(!b||!cur)return;
+  const i=b.dataset.i,s=((cur.st[i]||0)+1)%4;cur.st[i]=s;b.dataset.s=s;b.textContent=ST[s];
+  if(!cur.sample)persist(cur);renderLib();
+});
+$('#result').addEventListener('change',e=>{
+  const c=e.target.closest('[data-c]');if(!c||!cur)return;cur.ck=cur.ck||{};cur.ck[c.dataset.c]=c.checked;if(!cur.sample)persist(cur);
+});
+$('#items').addEventListener('click',e=>{
+  const o=e.target.closest('[data-open]'),d=e.target.closest('[data-del]');
+  if(o){cur=items.find(x=>x.id===o.dataset.open);renderResult();renderLat();document.getElementById('result-sec').scrollIntoView()}
+  if(d){
+    if(d.dataset.sure){remove(d.dataset.del);if(cur&&cur.id===d.dataset.del){cur=null;renderResult()}}
+    else{d.dataset.sure='1';d.textContent='確定刪除？';setTimeout(()=>{if(d.isConnected){delete d.dataset.sure;d.textContent='刪除'}},3000)}
+  }
+});
+$('#q').addEventListener('input',renderLib);
+$('#copy').addEventListener('click',async()=>{
+  if(!cur)return;try{await navigator.clipboard.writeText(md(cur));$('#copy').textContent='已複製'}catch(e){$('#copy').textContent='無法複製'}
+  setTimeout(()=>$('#copy').textContent='複製成筆記',1800);
+});
+
+const DEMO={id:'demo',created:Date.now(),sample:true,url:'',st:{0:1},ck:{},r:{
+ title:'範例：好生意的定價權（Podcast 筆記）',basis:'筆記',
+ summary:'真正的好生意，是漲價時客戶不會走；先找出自己哪裡有定價權，再把時間和錢集中在那裡。',
+ ideas:[{point:'漲價 10% 客戶還留著，代表有護城河',evidence:'講者舉某連鎖咖啡連續三年漲價、來客數持平'},{point:'低價搶客的生意，量越大越累',evidence:''},{point:'定價權來自「難以替代」，不是來自便宜',evidence:'訪談中段'},{point:'把客戶的轉換成本變高，比打廣告更划算',evidence:''}],
+ models:[{name:'定價權',discipline:'商業與策略',why:'整集的核心：用「敢不敢漲價」當作檢驗生意好壞的試紙。'},{name:'護城河',discipline:'商業與策略',why:'難以替代、轉換成本高，是定價權能長期存在的原因。'},{name:'損失規避',discipline:'心理學',why:'客戶怕換掉熟悉的東西會吃虧，所以小幅漲價也不走。'},{name:'機會成本',discipline:'經濟學',why:'花在低價搶客的時間，本來可以拿去做有定價權的產品。'},{name:'反過來想',discipline:'通用思考',why:'先問「什麼情況下我一漲價就沒人買」，就知道自己弱在哪。'}],
+ actions:[{area:'副業／產品',do:'挑一項服務，下個月對新客戶漲價 15%',first:'列出目前所有收費項目和每項的回購率',measure:'新客戶成交率掉幅小於 20% 就算有定價權',when:'30 天'},{area:'投資理財',do:'持股逐檔檢查「過去 5 年有沒有成功漲價」',first:'打開持股清單，標出毛利率 5 年趨勢',measure:'毛利率穩定或上升的留下，下滑的列入觀察',when:'本週'},{area:'工作',do:'找出自己在公司「難以被替代」的一項能力，加倍投入',first:'寫下同事最常來問你的 3 件事',measure:'3 個月內被指派相關專案的次數',when:'90 天'},{area:'消費',do:'檢查自己被哪些訂閱綁住、其實可以換',first:'列出每月自動扣款',measure:'每月省下金額',when:'本週'}],
+ inversion:['什麼都不做，只靠降價搶客','產品和別人一模一樣，卻期待能漲價','只問老客戶意見，老客戶當然說不要漲','一次漲太多、沒有任何附加價值說明'],
+ checklist:['如果我漲價 10%，誰會先離開？','客戶換成別家要付出什麼代價？','這項優勢 5 年後還在嗎？','我是不是只看到成功漲價的案例（倖存者）？','做這件事的機會成本是什麼？'],
+ doubts:['咖啡店例子只看來客數，沒看客單價和展店，可能還有其他原因','「轉換成本」怎麼量化，講者沒有說','沒有提到漲價失敗的反例'],
+ experiment:{goal:'測試你最有定價權的一項服務',days:['列出所有產品／服務與售價','每項寫下最接近的替代品','挑出替代品最少的一項','問 3 位客戶「多少錢你就不買了」','設計漲價後多給的一點價值','對新客戶報新價','記錄成交率，和上週比較']},sources:[]}};
+$('#demo').addEventListener('click',()=>{cur=DEMO;renderResult();renderLat();document.getElementById('result-sec').scrollIntoView()});
+
+items=lsLoad();renderLat();renderResult();renderLib();
+
+(async()=>{
+  if(!window.claude)return;
+  sample=await claude.use('sample');
+  if(sample){try{const l=await sample.limits();canSearch=!!(l&&l.webSearch)}catch(e){}}
+  if(!canSearch)$('#note').textContent='提醒：目前無法上網搜尋，只給網址時只能憑網址推測，請盡量貼上逐字稿或筆記。';
+  if(!sample)$('#status').textContent='這個檢視方式無法呼叫 Claude，請在 claude.ai 打開。';
+})();
+(async()=>{
+  if(!window.claude)return;
+  const u=await claude.use('user');db=await claude.use('db');
+  if(!u||!db)return;
+  try{uid=await u.id()}catch(e){return}
+  if(!uid)return;
+  let done=false;const to=setTimeout(()=>{if(!done)$('#libnote').textContent='雲端收藏庫讀取逾時，先顯示這台裝置上的資料。'},10000);
+  try{
+    const snap=await db.collection('data/users/'+uid).get();done=true;clearTimeout(to);
+    const remote=snap.docs.map(d=>({...d.data()}));
+    const ids=new Set(remote.map(x=>x.id));
+    const localOnly=items.filter(x=>!ids.has(x.id));
+    items=remote.map(x=>({...x,st:{...(x.st||{})},ck:{...(x.ck||{})}})).concat(localOnly);
+    lsSave();localOnly.forEach(persist);
+    if(cur&&!cur.sample)cur=items.find(x=>x.id===cur.id)||cur;
+    renderLat();renderLib();
+    $('#libnote').textContent='收藏庫存在你的帳號裡，只有你看得到，換裝置也在。行動標成「有效／無效」，久了就知道哪些模型對你真的有用。';
+  }catch(e){done=true;clearTimeout(to)}
+})();
+}
+</script>
+</body>
+</html>

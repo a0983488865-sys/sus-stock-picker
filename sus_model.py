@@ -649,6 +649,10 @@ def pause_active(state):
     pz = PAUSE.get(state)
     return bool(pz) and str(pz.get("since", "")) >= str(STRAT.get("updated", ""))   # 每週優化換過參數就自動解除
 
+def policy_tp(state):
+    """這個大盤狀態本週的停利比例；空頭（或不明）時用多頭的（模擬單、盤中版、回測共用同一個來源）"""
+    return policy(state if state in ("多頭", "震盪") else "多頭")["tp"]
+
 def policy(state):
     """這個大盤狀態本週用的參數；空頭一律不買進；緊急煞車中也不買進"""
     if state == "空頭":
@@ -1497,7 +1501,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
     mark_queue(led)
     apply_real_fills(led, load_real_fills())
     # 新記的 A/AR/B 單記下本週機制的停利 %（之後換機制也不影響已經記的單）
-    _tp = policy(state if state in ("多頭", "震盪") else "多頭")["tp"]
+    _tp = policy_tp(state)
     for o in led["orders"]:
         if o["d0"] == str(today) and o.get("mode") in ("A", "AR", "B") and "tp" not in o:
             o["tp"] = _tp
@@ -3888,7 +3892,7 @@ def run_backtest(days=60, workers=4, outdir=None):
             goneA["pn"] += 1
             c0 = bars[i]["c"]
             if close_fill(bars[i - 1]["c"], bars[i], "opt")[0]:
-                sp, _ = sell_from(bars, i + 1, c0)
+                sp, _ = sell_from(bars, i + 1, c0, policy_tp(state13))
                 if sp is None:
                     goneA["unsold"] += 1
                 else:
@@ -3911,7 +3915,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                 if q: locked["A_queue"] += 1
             rc = None
             if got:
-                sp, stk = sell_from(bars, i + 1, c0)
+                # 停利和模擬單一樣：用本週機制（data/strategy.json）這個大盤狀態的停利
+                sp, stk = sell_from(bars, i + 1, c0, policy_tp(state13))
                 if sp is None and is_c and c in gone: goneA["unsold"] += 1
                 if sp is not None:
                     rc = (sp / c0 - 1 - trade_cost(pos_amount(state13))) * 100
@@ -3963,7 +3968,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                 if b_lock:
                     if e["verdict"] == "買進候選": locked["B_buy"] += 1
                 else:
-                    sp, stk = sell_from(bars, i + 2, nb["o"])
+                    sp, stk = sell_from(bars, i + 2, nb["o"], policy_tp(state))
                     if sp is not None:
                         ro = (sp / nb["o"] - 1 - trade_cost(pos_amount("多頭"))) * 100
                         st["ro"] += ro; st["wo"] += ro > 0; st["nbb"] += 1
@@ -4022,9 +4027,11 @@ def run_backtest(days=60, workers=4, outdir=None):
     log("模擬交易（已扣成本：手續費 %.4f%%、每筆最低 %d 元、證交稅 %.1f%%、每邊滑價 %.1f%%；部位多頭 %d 元→來回 %.2f%%、震盪 %d 元→%.2f%%）：" % (
         FEE_RATE * 100, FEE_MIN, TAX * 100, SLIP * 100, SAT_POS["多頭"], trade_cost(SAT_POS["多頭"]) * 100, SAT_POS["震盪"], trade_cost(SAT_POS["震盪"]) * 100))
     log("  隔天停利：開盤超過停利價用開盤價；盤中最高要超過停利價一檔才算成交，否則收盤賣")
-    log("  A 尾盤＝%d:00 盤中資料選股、13:25 用漲停價掛買，隔天 +6%% 或收盤賣。收盤鎖漲停的假設買得到（只排除一字漲停）；"
+    log("  停利和模擬單一樣用本週機制（data/strategy.json %s）：%s；空頭日用多頭的" % (STRAT.get("updated") or "沒有檔案、用預設",
+        "、".join("%s +%d%%" % (st_, round(policy_tp(st_) * 100)) for st_ in ("多頭", "震盪"))))
+    log("  A 尾盤＝%d:00 盤中資料選股、13:25 用漲停價掛買，隔天停利或收盤賣。收盤鎖漲停的假設買得到（只排除一字漲停）；"
         "「確定買得到」＝只算收盤沒鎖漲停、以收盤價成交的" % DEC_HOUR)
-    log("  B 收盤後＝收盤後清單、隔天開盤買、第三天 +6% 或收盤賣（隔天一字漲停買不到）；一字跌停賣不掉的都順延到能賣的那天開盤賣")
+    log("  B 收盤後＝收盤後清單、隔天開盤買、第三天停利或收盤賣（隔天一字漲停買不到）；一字跌停賣不掉的都順延到能賣的那天開盤賣")
     log("  13:00 盤中資料涵蓋：%d 個股票日缺 60 分 K（共 %d）、%d 天加權指數缺 60 分 K；下市股用日K近似 %d 個股票日" % (
         dec_cov["miss"], dec_cov["days"], dec_cov["tx_miss"], dec_cov["proxy"]))
     log("  倖存者偏差：股票池含期間下市或停止交易 %d 檔（Yahoo %d、交易所日K %d）" % (
@@ -4064,6 +4071,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                           rs=round(ca.get("rs", 0) / max(ca.get("ns", 0), 1), 2),
                           nb=cs.get("nbb", 0), wb=round(pct_(cs.get("wo", 0), cs.get("nbb", 0)), 1), rb=round(cs.get("ro", 0) / max(cs.get("nbb", 0), 1), 2)),
                 select="%02d:00" % DEC_HOUR, dec_cover=dec_cov,
+                tp={st_: policy_tp(st_) for st_ in ("多頭", "震盪")}, tp_src=STRAT.get("updated") or "default",
                 delisted=dict(n=sum(1 for c in gone if c in data), found=len(gone), cand=goneA["n"], na=goneA["na"],
                               w=round(pct_(goneA["w"], goneA["na"]), 1), r=round(goneA["r"] / max(goneA["na"], 1), 2),
                               proxy_cand=goneA["pn"], proxy_na=goneA["pna"], unsold=goneA["unsold"], last=goneA["last"]),

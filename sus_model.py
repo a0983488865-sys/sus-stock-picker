@@ -684,7 +684,7 @@ def update_brake(led, today):
     for st, md in (("多頭", "A"), ("震盪", "AR")):
         if st in pz and str(pz[st].get("since", "")) < since:
             log("緊急煞車解除：大盤%s（每週優化已換參數）" % st); pz.pop(st)
-        cl = sorted([o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and not o.get("qlu") and o["d0"] >= since], key=lambda o: o["d0"])[-BRAKE_N:]
+        cl = sorted([o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and o.get("real") is not False and o["d0"] >= since], key=lambda o: o["d0"])[-BRAKE_N:]
         if len(cl) < BRAKE_N or st in pz:
             continue
         w = sum(1 for o in cl if o["ret"] > 0); tot = sum(o["ret"] for o in cl)
@@ -1243,11 +1243,18 @@ def load_real_fills(path=None):
                 log("⚠ 真實成交紀錄 %s %s 的「%s」看不懂，請填「成交」或「沒成交」" % (d, code, v))
     return out
 
-def apply_real_fills(led, rf):
-    """把真實下單結果對到尾盤單（o["real"]），算出真實成交率（分收盤鎖漲停／沒鎖）和真的買到的那些單的成績"""
-    for o in led["orders"]:
-        if o.get("mode") in QUEUE_MODES and (o["d0"], o["code"]) in rf:
-            o["real"] = rf[(o["d0"], o["code"])]
+def apply_real_fills(led, rf=None):
+    """把真實下單結果對到尾盤單（o["real"]），算出真實成交率（分收盤鎖漲停／沒鎖）和真的買到的那些單的成績。
+    rf=None 只重算統計；給 rf 就和紀錄檔同步（紀錄檔裡刪掉的也清掉）"""
+    if rf is not None:
+        for o in led["orders"]:
+            if o.get("mode") not in QUEUE_MODES:
+                continue
+            k = (o["d0"], o["code"])
+            if k in rf:
+                o["real"] = rf[k]
+            else:
+                o.pop("real", None)
     known = [o for o in led["orders"] if o.get("mode") in QUEUE_MODES and "real" in o]
     kq = [o for o in known if o.get("qlu")]
     got = [o for o in known if o["real"] and o["st"] == "closed"]
@@ -1258,7 +1265,8 @@ def apply_real_fills(led, rf):
 
 def mark_queue(led):
     """尾盤買（A/AR/T）的單：當天收盤鎖在漲停 → 13:25 才掛的買單排在最後面，多半買不到。
-    標 qlu=True，成績另外統計、不算進各組主要成績（保守）。舊單沒有這個欄位的也一併補上。"""
+    標 qlu=True。主要成績和回測一樣假設買得到，另列「確定買得到」（沒鎖漲停的）當保守對照；
+    使用者在 data/real_fills.json 記了真實結果的，以真實結果為準。舊單沒有這個欄位的也一併補上。"""
     for o in led["orders"]:
         if o.get("mode") not in QUEUE_MODES or o["st"] not in ("filled", "closed") or "qlu" in o:
             continue
@@ -1481,16 +1489,19 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         update_brake(led, today)
     except Exception as ex:
         log("⚠ 緊急煞車檢查失敗：%s" % ex)
-    def summ(mode, q=False):
-        """q=False：主要成績（收盤鎖漲停的尾盤單當作買不到）；q=True：只看那些收盤鎖漲停的單（假設買得到，樂觀對照）"""
-        closed = [o for o in led["orders"] if o["st"] == "closed" and o.get("mode", "B") == mode and bool(o.get("qlu")) == q]
+    def summ(mode, sure=False):
+        """主要成績：和回測一樣，收盤鎖漲停的尾盤單假設買得到（真實紀錄說沒成交的除外）。
+        sure=True：保守對照，只算確定買得到的（收盤沒鎖漲停，或真實紀錄說有成交）"""
+        ok = (lambda o: o.get("real") is True or (o.get("real") is None and not o.get("qlu"))) if sure else (lambda o: o.get("real") is not False)
+        closed = [o for o in led["orders"] if o["st"] == "closed" and o.get("mode", "B") == mode and ok(o)]
         tried = [o for o in led["orders"] if o["st"] in ("closed", "unfilled", "filled") and o.get("mode", "B") == mode]
         return dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
-                    tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled" and not o.get("qlu")]) / len(tried) * 100) if tried else 0)
+                    tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled" and ok(o)]) / len(tried) * 100) if tried else 0)
     led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR"); led["summaryS"] = summ("S"); led["summaryT"] = summ("T")
-    led["summaryQ"] = {md: summ(md, q=True) for md in QUEUE_MODES}   # 收盤鎖漲停、主要成績沒算的尾盤單
-    apply_real_fills(led, {})   # 重算（真實成交的單結算後才有報酬）
+    led.pop("summaryQ", None)
+    led["summarySure"] = {md: summ(md, sure=True) for md in QUEUE_MODES}   # 尾盤單保守對照：只算確定買得到的
+    apply_real_fills(led)   # 重算（真實成交的單結算後才有報酬）
     R_ = led["summaryReal"]
     if R_["n"]:
         log("真實下單紀錄：%d 筆、成交 %d 筆（%.0f%%）；其中收盤鎖漲停 %d 筆、成交 %d 筆；真的買到且已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (
@@ -1512,9 +1523,9 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
     for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"]), ("做空S", led["summaryS"]), ("轉多預警T", led["summaryT"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
-    for md, S in led["summaryQ"].items():
-        if S["n"]:
-            log("模擬單%s：收盤鎖漲停（排隊多半買不到，主要成績沒算）%d 筆，若買得到勝率 %.0f%%、平均 %+.2f%%" % (md, S["n"], S["win"] * 100 / S["n"], S["avg"]))
+    for md, S in led["summarySure"].items():
+        if (led.get({"A": "summaryA", "AR": "summaryAR", "T": "summaryT"}[md]) or {}).get("n"):
+            log("模擬單%s 保守對照（只算確定買得到的）：%d 筆，勝率 %s，平均 %+.2f%%" % (md, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
     for k in ("summaryA_lock", "summaryAR_lock"):
         S = led.get(k) or {}
         log("模擬單%s：漲停鎖死 %d 筆，勝率 %s，平均 %+.2f%%（實際可能買不到）" % ("尾盤版A" if k == "summaryA_lock" else "震盪減量AR", S.get("n", 0), ("%.0f%%" % (S["win"] * 100 / S["n"])) if S.get("n") else "-", S.get("avg", 0)))
@@ -1528,10 +1539,12 @@ def paper_html(led):
     SA, SR, SC, SS = led.get("summaryA", {}) or {}, led.get("summaryAR") or {}, led.get("summaryC", {}) or {}, led.get("summaryS") or {}
     tps = "、".join("%s +%d%%" % (st, round(policy(st)["tp"] * 100)) for st in ("多頭", "震盪") if policy(st)["on"]) or "目前不出手"
     P.append("<p class='small'>每組都是同金額、已扣手續費和稅。隔天停利照「本週機制」（現在 %s；12/16 以前是 +6%%）。從 %s 開始累積。</p>" % (h(tps), h(str(led.get("start", "")))))
-    Q = led.get("summaryQ") or {}
-    nq = sum((Q.get(md) or {}).get("n", 0) for md in QUEUE_MODES)
-    P.append("<p class='small'>尾盤買（A、A 震盪減量、T）是 13:25 用漲停價掛買：收盤沒鎖漲停才以收盤價成交；<b>收盤鎖在漲停的，排隊多半買不到，不算進下面的成績</b>%s。</p>" % (
-        "（目前 %d 筆，若都買得到：%s）" % (nq, "、".join("%s %d 筆勝率 %.0f%%、平均 %+.2f%%" % (md, Q[md]["n"], Q[md]["win"] * 100 / Q[md]["n"], Q[md]["avg"]) for md in QUEUE_MODES if (Q.get(md) or {}).get("n"))) if nq else ""))
+    Q = led.get("summarySure") or {}
+    lab_ = {"A": "A 尾盤版", "AR": "A 震盪減量", "T": "T"}
+    P.append("<p class='small'>尾盤買（A、A 震盪減量、T）是 13:25 用漲停價掛買。<b>收盤鎖在漲停的，排隊多半買不到</b>；下面的成績和回測一樣假設買得到，"
+             "只算確定買得到的（收盤沒鎖漲停，或你記了真的有成交）：%s。</p>" % (
+        "、".join("%s %s" % (lab_[md], ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (Q[md]["n"], Q[md]["win"] * 100 / Q[md]["n"], Q[md]["avg"])) if (Q.get(md) or {}).get("n") else "0 筆")
+                  for md in QUEUE_MODES) if Q else "還沒有資料"))
     R_ = led.get("summaryReal") or {}
     if R_.get("n"):
         P.append("<p><b>真實下單紀錄</b>：%d 筆、成交 %d 筆（成交率 %.0f%%）；收盤鎖漲停的 %d 筆裡成交 %d 筆%s。%s</p>" % (
@@ -1608,7 +1621,7 @@ def paper_html(led):
                 h(o["code"]), h(o["name"]), h(o.get("mode", "B")), h(o["d0"][5:]), h(o.get("note") or "沒跌到掛價"))
         return "<div><span><b>%s %s</b><br><span class='small'>%s %s 選出｜%s → %s（%s）</span></span><span><b>%s</b></span></div>" % (
             h(o["code"]), h(o["name"]), h(o.get("mode", "B")), h(o["d0"][5:]), fmt(o["buy"]), fmt(o["sell"]),
-            h(o.get("how", "") + ("；收盤鎖漲停，排隊多半買不到，主要成績不算" if o.get("qlu") else "")), pct_html(o["ret"]))
+            h(o.get("how", "") + ("；你記了：%s" % ("有成交" if o["real"] else "沒成交，不算") if o.get("real") is not None else ("；收盤鎖漲停，排隊可能買不到" if o.get("qlu") else ""))), pct_html(o["ret"]))
     if done:
         P.append("<p style='margin:12px 0 2px'><b>最近結果</b></p><div class='lst'>" + "".join(row(o) for o in done[:10]) + "</div>")
         if len(done) > 10:
@@ -1924,7 +1937,7 @@ def strategy_html(M):
                round(pol["tp"] * 100), "（減量）" if st == "震盪" else "")) if pol["on"] else "不出手"
         f = lambda x: ("%d 筆、勝率 <b>%.0f%%</b>、平均 %+.2f%%" % (x["n"], x["win"], x["avg"])) if x.get("n") else "—"
         su = S_.get("sure")
-        stats = ("回測 %s（假設收盤鎖漲停也買得到）<br>只算確定買得到的 %s<br>最近驗證 %s" % (f(tr), f(su) if su and su.get("n") else ("0 筆" if su else "—"), f(va))) if st != "空頭" else bear_html(f)
+        stats = ("回測 %s（假設收盤鎖漲停也買得到）<br>最近驗證 %s<br>全期只算確定買得到的 %s" % (f(tr), f(va), f(su) if su and su.get("n") else ("0 筆" if su else "—"))) if st != "空頭" else bear_html(f)
         P.append("<div style='margin:8px 0;padding:8px 10px;border-radius:8px;background:%s'><b class='state-%s'>%s</b>%s　%s<div class='small'>%s</div><div class='small'>%s</div></div>" % (
             "#fff8e1" if st == st_now else "#f6f7f9", st, st, "（今天）" if st == st_now else "", h(how), stats,
             h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else "")) + (
@@ -3371,7 +3384,7 @@ def run_backtest(days=60, workers=4, outdir=None):
     log("處置股歷史：%d 筆（%d 檔）" % (len(drecs), len(dby)))
     dispn = 0
     opt_samples = []
-    locked = dict(A_buy=0, A_sell=0, A_queue=0, A_oneword=0, B_buy=0, B_sell=0)
+    locked = dict(A_buy=0, A_sell=0, A_queue=0, B_buy=0, B_sell=0)
     regime = {}
     statsA = {}          # 尾盤 A 組，依「13:00 盤中選股」的判定分類
     dec_cov = dict(days=0, miss=0, tx_miss=0)
@@ -3449,9 +3462,8 @@ def run_backtest(days=60, workers=4, outdir=None):
             sa["n"] += 1; sa["nq"] += q
             is_c = e["verdict"] == "買進候選"
             if is_c:
-                if not got: locked["A_buy"] += 1
+                if not got: locked["A_buy"] += 1   # 一字漲停
                 if q: locked["A_queue"] += 1
-                if q and not got: locked["A_oneword"] += 1
             rc = None
             if got:
                 sp, stk = sell_from(bars, i + 1, c0)
@@ -3531,9 +3543,14 @@ def run_backtest(days=60, workers=4, outdir=None):
             short_rows = research_short(data, test_days, states, tw)[1]
         except Exception as ex:
             log("⚠ 做空研究失敗：%s" % traceback.format_exc()[-300:])
+    write_ok = os.environ.get("SUS_OPT_WRITE") == "1"
+    miss_ = dec_cov["miss"] / max(dec_cov["days"], 1)
+    if write_ok and (miss_ > 0.2 or dec_cov["tx_miss"] > len(test_days) * 0.2):
+        write_ok = False
+        log("⚠ 60 分 K 缺太多（股票日缺 %.0f%%、加權指數缺 %d 天），可能被 Yahoo 擋了：這次不寫入 strategy.json 和 backtest_summary.json" % (miss_ * 100, dec_cov["tx_miss"]))
     if os.environ.get("SUS_OPT") == "1":
         try:
-            optimize_strategy(opt_samples, test_days, os.environ.get("SUS_OPT_WRITE") == "1", short_rows=short_rows)
+            optimize_strategy(opt_samples, test_days, write_ok, short_rows=short_rows)
         except Exception:
             log("⚠ 自動優化失敗：%s" % traceback.format_exc()[-400:])
     log("")
@@ -3560,8 +3577,8 @@ def run_backtest(days=60, workers=4, outdir=None):
         st = stats.get(k) or {}
         if st.get("n"):
             log("%s（收盤後判定）B | 成交 %d 筆 勝率 %.0f%% 平均 %+.2f%%" % (k, st["nbb"], pct_(st["wo"], st["nbb"]), st["ro"] / max(st["nbb"], 1)))
-    log("買進候選：A 買不到 %d（收盤鎖漲停 %d、其中一字漲停 %d）、A 賣不掉順延 %d、B 買不到 %d、B 賣不掉順延 %d" % (
-        locked["A_buy"], locked["A_queue"], locked["A_oneword"], locked["A_sell"], locked["B_buy"], locked["B_sell"]))
+    log("買進候選：A 收盤鎖漲停 %d（其中一字漲停、確定買不到 %d）、A 賣不掉順延 %d、B 買不到 %d、B 賣不掉順延 %d" % (
+        locked["A_queue"], locked["A_buy"], locked["A_sell"], locked["B_buy"], locked["B_sell"]))
     log("回測中處於處置期的樣本 %d 筆" % dispn)
     for k_ in ("多頭", "震盪", "空頭"):
         g_ = regime.get(k_)
@@ -3586,12 +3603,12 @@ def run_backtest(days=60, workers=4, outdir=None):
                                  ns=g_.get("ns", 0), ws=round(pct_(g_.get("ws", 0), g_.get("ns", 0)), 1), rs=round(g_.get("rs", 0) / max(g_.get("ns", 0), 1), 2))
                         for k_, g_ in regime.items() if g_["n"]})
     print("BTJSON " + json.dumps(summ, ensure_ascii=False), flush=True)
-    if os.environ.get("SUS_OPT_WRITE") == "1":
+    if write_ok:
         with open(os.path.join(HERE, "backtest_summary.json"), "w", encoding="utf-8") as f:
             json.dump(summ, f, ensure_ascii=False, indent=1)
         log("已更新 backtest_summary.json")
     log("")
-    log("最近 15 筆買進候選：")
+    log("最近 15 筆買進候選（收盤後清單）：")
     for r in rows[-15:]:
         log("  %s %s %s %d分 → 隔天收 %+.1f%%、盤中最高 %+.1f%%、5天 %+.1f%%%s（大盤%s）" % (r[0], r[1], r[2], r[3], r[4], r[5], r[6], " 漲停" if r[7] else "", r[8]))
     last = [r for r in rows if r[0] == test_days[-1]]

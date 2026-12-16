@@ -1199,7 +1199,31 @@ def run_query(codes):
 PAGES_URL = "https://a0983488865-sys.github.io/sus-stock-picker/"
 PAPER_BUY_DISC = 0.0      # 掛價 = 平盤 × (1 - 折扣)；回測後調整
 PAPER_TP = 0.06           # 第二天漲到 +6% 先賣（賣8買8 的精神，回測後調整）
-COST = 0.00585            # 來回手續費+證交稅估計
+COST = 0.00585            # 來回手續費+證交稅（不含最低手續費和滑價；波段研究、C 組用）
+FEE_RATE, FEE_MIN, TAX = 0.001425, 20, 0.003   # 手續費率、每筆最低手續費（元，整股）、證交稅（賣出）
+SLIP = 0.001              # 每邊滑價緩衝：買賣都在收盤／開盤競價或掛價成交，正常滑價很小，留一點給小型股的價差和衝擊
+
+def trade_cost(amount=None):
+    """現股來回成本（比例）：手續費兩邊（每筆最低 FEE_MIN 元）＋證交稅＋兩邊滑價緩衝。
+    amount＝每筆部位金額；部位小時最低手續費會讓成本變高（12,000 元約 0.83%、6,000 元約 1.17%）"""
+    if not amount:
+        return COST + 2 * SLIP
+    fee = max(FEE_MIN, amount * FEE_RATE)
+    return 2 * fee / amount + TAX + 2 * SLIP
+
+def pos_amount(state_or_mode):
+    """每筆部位金額：震盪（AR）一半，其他用多頭的金額"""
+    return SAT_POS["震盪"] if state_or_mode in ("震盪", "AR") else SAT_POS["多頭"]
+
+def sell_next(b, entry, tp):
+    """隔天賣：掛 +tp 停利（價格取到檔位）。開盤或盤中最高價都要超過停利價一檔才算成交
+    （剛好碰到停利價時前面可能還有人排隊）：開盤就超過→開盤價；盤中超過→停利價；沒成交→收盤賣。回傳 (價格, 說明)"""
+    tpx = round_down_tick(entry * (1 + tp))
+    if b["o"] >= tpx + tick(tpx) - 1e-9:
+        return b["o"], "開盤達標"
+    if b["h"] >= tpx + tick(tpx) - 1e-9:
+        return tpx, "盤中 +%d%% 賣" % round(tp * 100)
+    return b["c"], "收盤賣"
 
 def paper_limit(close):
     return round_up_tick(close * (1 - PAPER_BUY_DISC)) if PAPER_BUY_DISC > 0 else None  # None=開盤市價
@@ -1410,19 +1434,16 @@ def update_paper(evals, sdate, state=None, turn_on=False):
             o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
             continue
         if o["st"] == "filled":
-            b2 = next_bar(bars, b1["d"])
+            b2 = next_bar(bars, b1["d"]); stuck = False
+            # 一字跌停（整天鎖跌停）賣不掉 → 順延到能賣的那天開盤賣（和回測一樣）
+            while b2 and b2["d"] <= today and b2["h"] <= b2["l"] and is_limit_down(ref_price(bars, bars.index(b2)), b2):
+                b2 = next_bar(bars, b2["d"]); stuck = True
             if not b2 or b2["d"] > today:
                 continue
             tpr = o.get("tp", PAPER_TP)
-            tp = round_down_tick(o["buy"] * (1 + tpr))
-            if b2["o"] >= tp:
-                o["sell"] = b2["o"]; o["how"] = "開盤達標"
-            elif b2["h"] >= tp:
-                o["sell"] = tp; o["how"] = "盤中 +%d%% 賣" % round(tpr * 100)
-            else:
-                o["sell"] = b2["c"]; o["how"] = "收盤賣"
+            o["sell"], o["how"] = (b2["o"], "一字跌停賣不掉，順延開盤賣") if stuck else sell_next(b2, o["buy"], tpr)
             o["d2"] = str(b2["d"]); o["st"] = "closed"
-            o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
+            o["ret"] = round((o["sell"] / o["buy"] - 1 - trade_cost(pos_amount(o.get("mode")))) * 100, 2)
     # C 組：動能輪動（每 20 個交易日換一次：60 日漲幅最大、在季線上、量 ≥500 張的 10 檔，隔天開盤買、持有 20 天）
     try:
         ref = BARS.get("2330") or []
@@ -1565,7 +1586,9 @@ def paper_html(led):
     if E:
         P.append("<p><b>對照 0050</b>：同期間（%s 到 %s）買進持有 0050 是 %s。上面的「累積」長期跑輸 0050，就不如直接買 0050。</p>" % (h(E["start"]), h(E["d1"]), pct_html(E["ret"])))
     P.append("<details><summary>各組怎麼算、鎖死單分開統計</summary>")
-    P.append("<p><b>B 收盤後版</b>規則：每天的「買進候選」%s，第二天漲到停利價就賣，沒漲到就收盤賣（隔日沖）。報酬已扣手續費與證交稅約 0.585%%。</p>" % rule)
+    P.append("<p><b>B 收盤後版</b>規則：每天的「買進候選」%s，第二天漲到停利價就賣（最高價要超過停利價一檔才算賣到），沒漲到就收盤賣（隔日沖）。"
+             "報酬已扣手續費（每筆最低 %d 元）、證交稅和每邊 %.1f%% 滑價：每筆 %s 元約 %.2f%%、%s 元約 %.2f%%（12/17 以前結算的單只扣 0.585%%）。</p>" % (
+                 rule, FEE_MIN, SLIP * 100, format(SAT_POS["多頭"], ","), trade_cost(SAT_POS["多頭"]) * 100, format(SAT_POS["震盪"], ","), trade_cost(SAT_POS["震盪"]) * 100))
     SA = led.get("summaryA", {})
     P.append("<p><b>A 尾盤版</b>：中午清單選出的股票，以當天收盤價買（模擬 13:25 最後一盤買進），隔天漲到停利價賣，沒漲到收盤賣。</p>")
     if SA.get("n"):
@@ -3319,6 +3342,8 @@ def research_short(data, test_days, states, tw):
     print("SHORTJSON " + json.dumps(out, ensure_ascii=False), flush=True)
     return out, RW
 
+BT_MIN_UNIVERSE = 1100   # 回測股票池少於這個數（行情只抓到一部分）就不寫入每週機制
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     log("== 回測最近 %d 個交易日 ==" % days)
@@ -3393,15 +3418,15 @@ def run_backtest(days=60, workers=4, outdir=None):
     statsA = {}          # 尾盤 A 組，依「13:00 盤中選股」的判定分類
     dec_cov = dict(days=0, miss=0, tx_miss=0)
     def sell_from(bars, k, entry, tp=0.06):
-        """第 k 根賣：+tp 停利或收盤賣；若當天一字跌停鎖死賣不掉，順延到下一天開盤（不假設成交）"""
-        tp_ = entry * (1 + tp); stuck = 0
+        """第 k 根賣：+tp 停利（最高價要超過停利價一檔）或收盤賣；若當天一字跌停鎖死賣不掉，順延到下一天開盤（不假設成交）"""
+        stuck = 0
         while k < len(bars):
             bk, pk = bars[k], bars[k - 1]
             if is_limit_down(pk["c"], bk) and bk["h"] <= bk["l"]:
                 stuck = 1; k += 1; continue
             if stuck:
                 return bk["o"], stuck
-            return (bk["o"] if bk["o"] >= tp_ else (tp_ if bk["h"] >= tp_ else bk["c"])), stuck
+            return sell_next(bk, entry, tp)[0], stuck
         return None, stuck
     WCODES = ("2330", "2454", "2317", "2382")
     for d in test_days:
@@ -3472,7 +3497,7 @@ def run_backtest(days=60, workers=4, outdir=None):
             if got:
                 sp, stk = sell_from(bars, i + 1, c0)
                 if sp is not None:
-                    rc = (sp / c0 - 1 - COST) * 100
+                    rc = (sp / c0 - 1 - trade_cost(pos_amount(state13))) * 100
                     sa["na"] += 1; sa["wc"] += rc > 0; sa["rc"] += rc; sa["lda"] += is_limit_down(c0, nb)
                     if stk and is_c: locked["A_sell"] += 1
                     if sure:
@@ -3483,7 +3508,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                 for tp_k in OPT_TPS:
                     sp_, _ = sell_from(bars, i + 1, c0, tp_k)
                     if sp_ is not None:
-                        rets[tp_k] = (sp_ / c0 - 1 - COST) * 100
+                        rets[tp_k] = (sp_ / c0 - 1 - trade_cost(pos_amount(state13))) * 100
                 if rets:
                     opt_samples.append(dict(d=d, state=state13, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]),
                                             ld1=bool(is_limit_down(c0, nb)), r=rets, sure=bool(sure)))
@@ -3520,7 +3545,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                 else:
                     sp, stk = sell_from(bars, i + 2, nb["o"])
                     if sp is not None:
-                        ro = (sp / nb["o"] - 1 - COST) * 100
+                        ro = (sp / nb["o"] - 1 - trade_cost(pos_amount("多頭"))) * 100
                         st["ro"] += ro; st["wo"] += ro > 0; st["nbb"] += 1
                         if stk and e["verdict"] == "買進候選": locked["B_sell"] += 1
             if DUMP:
@@ -3552,6 +3577,9 @@ def run_backtest(days=60, workers=4, outdir=None):
     if write_ok and (miss_ > 0.2 or dec_cov["tx_miss"] > len(test_days) * 0.2):
         write_ok = False
         log("⚠ 60 分 K 缺太多（股票日缺 %.0f%%、加權指數缺 %d 天），可能被 Yahoo 擋了：這次不寫入 strategy.json 和 backtest_summary.json" % (miss_ * 100, dec_cov["tx_miss"]))
+    if write_ok and len(data) < BT_MIN_UNIVERSE:
+        write_ok = False
+        log("⚠ 股票池只有 %d 檔（平常約 1400 檔，可能是當天行情只抓到一部分）：這次不寫入 strategy.json 和 backtest_summary.json" % len(data))
     if os.environ.get("SUS_OPT") == "1":
         try:
             optimize_strategy(opt_samples, test_days, write_ok, short_rows=short_rows)
@@ -3568,7 +3596,9 @@ def run_backtest(days=60, workers=4, outdir=None):
             st["lu"] * 100 / n, st["ld"] * 100 / n, st["r1"] / n, st["r5"] / n))
     log("")
     pct_ = lambda a, b: a * 100.0 / b if b else 0.0
-    log("模擬交易（已扣成本 0.585%）：")
+    log("模擬交易（已扣成本：手續費 %.4f%%、每筆最低 %d 元、證交稅 %.1f%%、每邊滑價 %.1f%%；部位多頭 %d 元→來回 %.2f%%、震盪 %d 元→%.2f%%）：" % (
+        FEE_RATE * 100, FEE_MIN, TAX * 100, SLIP * 100, SAT_POS["多頭"], trade_cost(SAT_POS["多頭"]) * 100, SAT_POS["震盪"], trade_cost(SAT_POS["震盪"]) * 100))
+    log("  隔天停利：開盤超過停利價用開盤價；盤中最高要超過停利價一檔才算成交，否則收盤賣")
     log("  A 尾盤＝%d:00 盤中資料選股、13:25 用漲停價掛買，隔天 +6%% 或收盤賣。收盤鎖漲停的假設買得到（只排除一字漲停）；"
         "「確定買得到」＝只算收盤沒鎖漲停、以收盤價成交的" % DEC_HOUR)
     log("  B 收盤後＝收盤後清單、隔天開盤買、第三天 +6% 或收盤賣（隔天一字漲停買不到）；一字跌停賣不掉的都順延到能賣的那天開盤賣")

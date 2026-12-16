@@ -369,5 +369,33 @@ check("A 組主要成績只算收盤打開那筆", led["summaryA"]["n"] == 1 and
 check("鎖漲停那筆另列對照", led["summaryQ"]["A"]["n"] == 1 and abs(led["summaryQ"]["A"]["avg"] - q1["ret"]) < 1e-9)
 check("A 組成交率把鎖漲停的算買不到（50%）", abs(led["summaryA"]["fill"] - 50) < 1e-9)
 check("模擬單區說明收盤鎖漲停不算", "收盤鎖在漲停的，排隊多半買不到" in m.paper_html(led))
+
+# 11) 真實成交紀錄 data/real_fills.json：算出真實成交率（分收盤鎖漲停／沒鎖）
+rf_path = os.path.join(tempfile.mkdtemp(), "real_fills.json")
+with open(rf_path, "w", encoding="utf-8") as f:
+    f.write('{"_說明": "x", "2026-12-15": {"7001": "沒成交", "7002": "成交", "9999": "看不懂"}}')
+rf = m.load_real_fills(rf_path)
+check("讀真實成交紀錄（略過說明和看不懂的值）", rf == {("2026-12-15", "7001"): False, ("2026-12-15", "7002"): True})
+m.apply_real_fills(led, rf)
+R = led["summaryReal"]
+check("真實成交率：2 筆成交 1 筆；鎖漲停 1 筆成交 0 筆", (R["n"], R["filled"], R["nq"], R["filled_q"]) == (2, 1, 1, 0))
+check("真的買到的那筆有算成績", R["closed"] == 1 and abs(R["avg"] - q2["ret"]) < 1e-9)
+check("模擬單區顯示真實下單紀錄", "真實下單紀錄" in m.paper_html(led) and "real_fills.json" in m.paper_html(led))
+check("沒有紀錄檔時是空的", m.load_real_fills(rf_path + ".none") == {})
+
+# 12) 每週自動優化：挑參數用「假設買得到」的樣本，另算「確定買得到」的保守對照
+m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
+m.load_strategy = lambda: {}
+days = [D(2026, 1, 1) + datetime.timedelta(days=k) for k in range(100)]
+smp = [dict(d=days[k % 100], state="多頭", sc=70, streak=1, nh=True, ld1=False, sure=(k % 10 == 0),
+            r={tp_: (3.0 if k % 4 else -2.0) for tp_ in m.OPT_TPS}) for k in range(400)]
+out = m.optimize_strategy(smp, days)
+su = out["stats"]["多頭"]["sure"]
+check("自動優化用全部樣本挑參數、多頭出手", out["policy"]["多頭"]["on"] and out["stats"]["多頭"]["train"]["n"] > 100)
+check("保守對照只算 sure 的樣本（40 筆）", su is not None and su["n"] == 40)
+m.STRAT = out
+html_ = m.strategy_html({"state": "多頭"})
+check("本週機制卡片同時顯示兩種回測數字", "假設收盤鎖漲停也買得到" in html_ and "只算確定買得到的 40 筆" in html_)
+m.STRAT = {}
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

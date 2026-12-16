@@ -1494,7 +1494,7 @@ HOLD_HTML = """
 <label>代號<br><input id='hc' inputmode='numeric' style='width:90px'></label>
 <label>買進價<br><input id='hp' inputmode='decimal' style='width:90px'></label>
 <label>股數<br><input id='hq' inputmode='numeric' style='width:90px' placeholder='1000=1張'></label>
-<label>類型<br><select id='hk' style='font-size:16px;padding:5px'><option value='short'>短線（書中規則）</option><option value='long'>長期（本益比規則）</option><option value='core'>0050 核心</option></select></label>
+<label>類型<br><select id='hk' style='font-size:16px;padding:5px'><option value='short'>短線（書中規則）</option><option value='long'>長期（本益比規則）</option><option value='core'>0050 核心</option><option value='hedge'>避險（反向 ETF）</option></select></label>
 <label>預估 EPS<br><input id='he' inputmode='decimal' style='width:90px' placeholder='長期才填'></label>
 <button id='hadd'>加入</button></div>
 <div id='hlist' style='margin-top:10px'></div>
@@ -1503,7 +1503,8 @@ HOLD_HTML = """
 <button id='hexp'>匯出到上面框框</button> <button id='himp'>從框框匯入</button></details>
 <p class='small'><b>短線</b>依書中規則提示：成本 -10% 停損、跌停必賣、連續漲停打開要拔檔、從近期高點回落 11% 賣 8 成、+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）、接近整數關卡先賣；帳戶整體賺錢才加碼，賠錢時買一檔就要先賣一檔（賣最弱的）。<br>
 <b>長期</b>依你訂的本益比規則（用你填的預估 EPS 算）：18 倍以下照計畫買、18～22 倍只買半批、22 倍以上不加碼、25 倍以上可先賣一部分；從買進後最高價回落兩成賣一部分。短線的停損、跌停必賣不套用在長期持股上。<br>
-<b>0050 核心</b>：看 200 日線，站上續抱，跌破可考慮暫時轉現金、站回再買回；每季再平衡回 7 成核心、3 成短線。</p>
+<b>0050 核心</b>：看 200 日線，站上續抱，跌破可考慮暫時轉現金、站回再買回；每季再平衡回 7 成核心、3 成短線。<br>
+<b>避險（反向 ETF，例如 00632R 反 1）</b>：代號 00 開頭、R 結尾的會自動歸這類。0050 在 200 日線下可續抱，站回就賣；反向 ETF 長抱會耗損，只做短期避險。</p>
 </div>
 <script>
 {
@@ -1531,7 +1532,20 @@ function adviseCore(h,d){
   return d.c>=D.core.m200 ? [['hold','0050 在 200 日線（'+D.core.m200.toFixed(2)+'）之上：核心續抱']]
                           : [['sell','0050 跌破 200 日線（'+D.core.m200.toFixed(2)+'）：可考慮核心暫時轉現金，站回再買回']];
 }
+function kind(h){return (h.k==='hedge'||/^00\d+R$/.test(h.code||''))?'hedge':(h.k||'short')}
+function adviseHedge(h,d){
+  const out=[];
+  if(D.core&&D.core.m200&&D.core.p){
+    out.push(D.core.p<D.core.m200 ? ['hold','0050 在 200 日線（'+D.core.m200.toFixed(2)+'）之下：避險可以續抱']
+                                  : ['sell','0050 已站回 200 日線（'+D.core.m200.toFixed(2)+'）：避險任務結束，可以賣掉']);
+  }
+  const cv=H.filter(x=>kind(x)==='core').reduce((a,x)=>a+(MAP[x.code]?MAP[x.code].c*(+x.q||0):0),0), hv=d.c*(+h.q||0);
+  if(cv>0) out.push(['info','避險部位約是 0050 的 '+(hv/cv*100).toFixed(0)+'%（只是部分避險；要完全抵銷大約要 1 比 1）']);
+  out.push(['info','反向 ETF 每天重設報酬，盤整或抱太久會慢慢耗損，只適合短期避險，不適合長抱']);
+  return out;
+}
 function advise(h,d){
+  if(kind(h)==='hedge') return adviseHedge(h,d);
   if(h.k==='long') return adviseLong(h,d);
   if(h.k==='core') return adviseCore(h,d);
   const out=[]; const p=d.c, r=(p/h.p-1)*100;
@@ -1551,20 +1565,20 @@ function render(){
   const box=document.getElementById('hlist');
   if(!H.length){box.innerHTML='<p class="small">還沒有持股。輸入代號、買進價、股數後按「加入」。</p>';return}
   if(!D){box.textContent='載入價格中…';return}
-  let tc=0,tv=0,hiUp=false; const rows=[], KV={short:0,long:0,core:0}, KN={short:'短線',long:'長期',core:'0050 核心'};
+  let tc=0,tv=0,hiUp=false; const rows=[], KV={short:0,long:0,core:0,hedge:0}, KN={short:'短線',long:'長期',core:'0050 核心',hedge:'避險'};
   H.forEach((h,i)=>{const d=MAP[h.code]; const q=+h.q||0;
     if(!d){rows.push({i,h,html:'<div class="sc" style="margin:8px 0"><div class="hd"><b>'+esc(h.code)+'</b><button data-del="'+i+'">刪除</button></div><div class="small">今天沒有這檔的資料（成交太少或代號錯誤）</div></div>',r:0});return}
-    const r=(d.c/h.p-1)*100; tc+=h.p*q; tv+=d.c*q; KV[h.k||'short']=(KV[h.k||'short']||0)+d.c*q;
+    const r=(d.c/h.p-1)*100; tc+=h.p*q; tv+=d.c*q; KV[kind(h)]=(KV[kind(h)]||0)+d.c*q;
     if(h.k==='long' && d.c>(+h.hi||0)){h.hi=d.c; hiUp=true;}   // 記住買進後最高價（只用收盤／盤中價，近似）
     const adv=advise(h,d).map(a=>'<div class="'+(a[0]==='sell'?'ex':a[0]==='take'?'warn':a[0]==='info'?'small':'')+'">'+esc(a[1])+'</div>').join('');
     const pl=(d.c-h.p)*q;
-    rows.push({i,h,r,html:'<div class="sc" style="margin:8px 0"><div class="hd"><span><b style="font-size:17px">'+esc(h.code)+' '+esc(d.name)+'</b> <span class="small">'+esc(KN[h.k||'short']||'短線')+'</span></span><b class="'+(r>=0?'up':'dn')+'">'+(r>=0?'+':'')+r.toFixed(1)+'%</b></div>'
+    rows.push({i,h,r,html:'<div class="sc" style="margin:8px 0"><div class="hd"><span><b style="font-size:17px">'+esc(h.code)+' '+esc(d.name)+'</b> <span class="small">'+esc(KN[kind(h)]||'短線')+'</span></span><b class="'+(r>=0?'up':'dn')+'">'+(r>=0?'+':'')+r.toFixed(1)+'%</b></div>'
       +'<div class="small">買 '+esc(h.p)+' × '+esc(q)+' 股 → 現價 '+esc(d.c)+'（'+(pl>=0?'+':'')+Math.round(pl).toLocaleString()+' 元）</div>'
       +'<div style="margin-top:6px">'+adv+'</div><div style="text-align:right;margin-top:4px"><button data-del="'+i+'">刪除</button></div></div>'});
   });
   const pnl=tv-tc, pr=tc?pnl/tc*100:0;
   if(hiUp) save();
-  const valid=rows.filter(x=>MAP[x.h.code]&&(x.h.k||'short')==='short'); const weakest=valid.slice().sort((a,b)=>a.r-b.r)[0];
+  const valid=rows.filter(x=>MAP[x.h.code]&&kind(x.h)==='short'); const weakest=valid.slice().sort((a,b)=>a.r-b.r)[0];
   let sum='<p><b>整體損益：</b><span class="'+(pnl>=0?'up':'dn')+'">'+(pnl>=0?'+':'')+Math.round(pnl).toLocaleString()+' 元（'+(pr>=0?'+':'')+pr.toFixed(1)+'%）</span>　';
   sum+= pnl>=0 ? '帳戶有獲利：可以加碼新的強勢股。' : '帳戶虧損：先不要增加持股，要買新股就先賣一檔'+(weakest?'（最弱的是 '+esc(weakest.h.code)+'）':'')+'。';
   if(D.market&&D.market.state==='空頭'&&KV.short>0) sum+='<br><span class="ex">大盤偏空：短線持股只賣不買，降到 1/10（長期和 0050 核心照各自規則）。</span>';
@@ -1590,6 +1604,7 @@ let PT='';
 function loadH(){Promise.all([fetch('data.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.json()),fetch('live.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null)]).then(([j,L])=>{
   D=j; MAP={}; j.stocks.forEach(s=>MAP[s.code]=Object.assign({},s)); PT='收盤 '+j.date;
   if(j.core&&j.core.p) MAP['0050']={code:'0050',name:'元大台灣50',c:j.core.p};
+  Object.entries(j.etf||{}).forEach(([c,a])=>{if(!MAP[c]) MAP[c]={code:c,name:a[0],c:a[1]};});
   if(L&&L.stocks&&L.date>j.date){Object.entries(L.stocks).forEach(([c,a])=>{const m=MAP[c]||(MAP[c]={code:c,name:c}); m.c=a[0]; m.ld=!!a[2]; m.luo=false;}); PT='盤中 '+L.date+' '+L.time;}
   render();}).catch(()=>{document.getElementById('hlist').textContent='價格資料載入失敗'});}
 loadH();setInterval(function(){if(!document.hidden)loadH();},180000);document.addEventListener('visibilitychange',function(){if(!document.hidden)loadH();});
@@ -2128,6 +2143,7 @@ def run_site(outdir, workers=4):
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
         json.dump(dict(date=d, market=dict(state=M.get("state"), advice=M.get("advice")),
                        core=dict(p=CORE_STATE.get("p"), m200=CORE_STATE.get("m200")),   # 0050 收盤與 200 日線（給「我的投資組合」的核心部位用）
+                       etf={c: [x.get("name") or c, x["c"]] for c, x in snap.items() if c.startswith("00") and x.get("c")},
                        long=longs, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
     log("網站已輸出到 %s" % outdir)
 
@@ -2221,7 +2237,7 @@ LIVE_BUDGET = 360   # 即時行情最多抓 6 分鐘：證交所擋人時每批�
 
 def fetch_live(base):
     """base: 前一天的全市場清單 {code: {...mkt}}；回傳盤中 snapshot（格式同 fetch_snapshot）"""
-    codes = [(c, s["mkt"]) for c, s in base.items() if is_stock(c) or c == "0050"]   # 0050 給投資組合的核心部位用
+    codes = [(c, s["mkt"]) for c, s in base.items() if is_stock(c) or re.match(r"^00\d{2,4}[A-Z]?$", c)]   # ETF（0050、反向 ETF 等）給投資組合用
     live = {}
     date = None
     chunks = [codes[k:k + 80] for k in range(0, len(codes), 80)]

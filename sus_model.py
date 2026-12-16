@@ -1789,6 +1789,8 @@ FUND_URLS = dict(
     pe=["https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"])
 LONG_RULES = dict(cum_yoy=10.0, gm=20.0, om=8.0, pe_max=22.0, pe_full=18.0, ma60_over=15.0, ret20_max=20.0, min_val=2e7, top=30)
 ELEC_WORDS = ("半導體", "電腦", "光電", "通信", "電子", "資訊")
+# 記憶體（DRAM／NAND／模組／控制晶片）：景氣循環股，景氣高峰時營收暴增、本益比看起來很低，是「便宜的陷阱」→ 不放主名單
+MEMORY = {"2337", "2344", "2408", "2451", "3006", "3260", "4967", "5289", "5351", "6531", "8088", "8271", "8299"}
 REV_HIST_PATH = os.path.join(HERE, "data", "revenue_hist.json")
 
 def _code_of(r):
@@ -1881,13 +1883,13 @@ def long_screen(evals, F, hist, rules=LONG_RULES):
         score = (min(rv["cum"], 50) / 50 * 30 + (10 if stk >= 3 else 5)
                  + min(ic["gm"], 60) / 60 * 15 + min(ic["om"], 30) / 30 * 15
                  + max(0.0, min(30.0, 30 * (R_["pe_max"] - pe) / 10)))
-        out.append(dict(code=c, name=e["name"], ind=rv.get("ind", ""), elec=any(w in rv.get("ind", "") for w in ELEC_WORDS),
+        out.append(dict(code=c, name=e["name"], ind=rv.get("ind", ""), cyc=c in MEMORY, elec=any(w in rv.get("ind", "") for w in ELEC_WORDS),
                         c=price, pe=round(pe, 1), pe_est=pe_est, dy=pe_.get("dy"), yoy=round(rv["yoy"], 1), cum=round(rv["cum"], 1), ym=rv["ym"], stk=stk,
                         gm=round(ic["gm"], 1), om=round(ic["om"], 1), eps=ic["eps"], q="%sQ%d" % (ic["y"], ic["q"]),
                         over60=round(over60, 1), up240=bool(I.get("ma240") and price >= I["ma240"]),
                         p18=round(price / pe * R_["pe_full"], 1), p22=round(price / pe * R_["pe_max"], 1), score=round(score)))
     out.sort(key=lambda x: -x["score"])
-    return out[:R_["top"]], nchk
+    return [x for x in out if not x["cyc"]][:R_["top"]] + [x for x in out if x["cyc"]][:10], nchk
 
 def long_html(longs, nchk, F):
     R_ = LONG_RULES; h = html.escape
@@ -1898,12 +1900,13 @@ def long_html(longs, nchk, F):
              "每天成交至少 %d 千萬、不是處置股。依成長、獲利、便宜程度給分排序。最新月營收：%s 年 %s 月。</p>" % (
                  nchk, R_["gm"], R_["om"], R_["cum_yoy"], R_["pe_max"], R_["ma60_over"], R_["ret20_max"], R_["min_val"] / 1e7,
                  ym[:-2] or "-", ym[-2:] or "-"))
-    if not longs:
+    cyc = [x for x in longs if x.get("cyc")]; longs = [x for x in longs if not x.get("cyc")]
+    if not longs and not cyc:
         P.append("<p>今天沒有符合全部條件的股票。</p></div>"); return "".join(P)
     P.append("<button id='lelec' type='button'>只看電子類</button>")
-    for x in longs:
+    def card(x):
         band = "可分批買" if x["pe"] <= R_["pe_full"] else "只買半批"
-        P.append("<div class='lrow' data-e='%d' style='margin:8px 0;padding:8px 10px;border-radius:8px;background:#f6f7f9'>"
+        return ("<div class='lrow' data-e='%d' style='margin:8px 0;padding:8px 10px;border-radius:8px;background:#f6f7f9'>"
                  "<div><b>%s %s</b> <span class='small'>%s</span><span style='float:right'><b>%d</b> 分</span></div>"
                  "<div>收盤 %s（離季線 %+.0f%%%s）｜本益比 <b>%.1f</b>%s → %s</div>"
                  "<div>營收年增：當月 %+.0f%%、今年累計 <b>%+.0f%%</b>%s</div>"
@@ -1912,6 +1915,10 @@ def long_html(longs, nchk, F):
                      fmt(x["c"]), x["over60"], "" if x["up240"] else "，在年線下", x["pe"], "*" if x["pe_est"] else "", band,
                      x["yoy"], x["cum"], ("（連 %d 個月年增）" % x["stk"]) if x["stk"] >= 2 else "",
                      x["gm"], x["om"], h(x["q"]), fmt(x["p18"]), fmt(x["p22"])))
+    P.append("<div class='grid'>" + "".join(card(x) for x in longs) + "</div>")
+    if cyc:
+        P.append("<details><summary>另列：記憶體股 %d 檔（景氣循環，不放主名單）</summary><p class='small'>記憶體景氣好的時候營收暴增、本益比看起來很低，"
+                 "但這常常是景氣高峰，之後營收和 EPS 會一起掉，低本益比是陷阱（你的剔除規則）。只供參考。</p><div class='grid'>%s</div></details>" % (len(cyc), "".join(card(x) for x in cyc)))
     P.append("<p class='small'>本益比是用<b>過去四季</b>的 EPS 算的（標 * 的是上櫃讀不到官方本益比，用今年累計 EPS 年化估的）。你的規則看的是<b>預估</b>本益比："
              "18 倍以下正常買、18～22 倍買半批、22 倍以上不買；預估 EPS 要看法人報告，每月 12 日的選股檢討會再查。"
              "「18 倍價／22 倍價」是用過去四季 EPS 換算的價位，只供參考。「連 N 月年增」從 2026 年 12 月開始累積紀錄，之後才會越來越完整。"

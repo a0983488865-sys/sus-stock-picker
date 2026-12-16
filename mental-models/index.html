@@ -55,6 +55,7 @@ button:disabled{opacity:.55;cursor:wait}
 .chip{font-size:13px;line-height:1.3;padding:4px 8px;border:1.5px solid var(--soft);border-radius:3px;color:var(--mute);cursor:default}
 .chip.lib{border-color:var(--ink);color:var(--ink);font-weight:600}
 .chip.lib b{font-weight:800;margin-left:3px}
+.chip.new{border-style:dashed}
 .chip.now{background:var(--brick);border-color:var(--brick);color:#fff;font-weight:700}
 .key{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mute);margin-top:10px}
 .key i{display:inline-block;width:12px;height:12px;border:1.5px solid var(--soft);vertical-align:-1px;margin-right:4px}
@@ -196,7 +197,7 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
     <div>
       <div class="lat-head"><h2>你的思維格柵</h2><span class="hint" id="latcount"></span></div>
       <div class="lat" id="lat"></div>
-      <div class="key"><span><i></i>還沒用過</span><span><i class="l"></i>用過（數字＝次數）</span><span><i class="n"></i>這一次用到</span></div>
+      <div class="key"><span><i></i>還沒用過</span><span><i class="l"></i>用過（數字＝次數）</span><span><i class="n"></i>這一次用到</span><span><i style="border-style:dashed"></i>每天新增的模型</span></div>
     </div>
   </div>
 </section>
@@ -219,8 +220,9 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
 
 <section id="kb">
   <h2>知識庫</h2>
-  <p class="hint">每天中午自動收集科技與 AI、電子與半導體、財經與投資、經典書籍和重要大事，整理成「發生什麼事 → 背後的道理 → 怎麼用」。你不用看，問問題時會自動找相關的來用。</p>
+  <p class="hint">每天中午自動收集科技與 AI、電子與半導體、財經與投資、經典書籍和重要大事，整理成「發生什麼事 → 背後的道理 → 怎麼用」，並替格柵新增一個思維模型，讓它每天長大一點。你不用看，問問題時會自動找相關的來用。</p>
   <div class="kbstats" id="kbstats"></div>
+  <div id="newm"></div>
   <div class="lib-tools"><input id="kq" type="search" placeholder="搜尋知識庫"></div>
   <div class="kbl" id="kbl"></div>
 </section>
@@ -253,7 +255,16 @@ const D=[
  ["biz","商業與策略",["護城河","規模經濟","網路效應","定價權","飛輪","代理問題"]]
 ];
 const MODEL={};D.forEach(([k,n,ms])=>ms.forEach(m=>MODEL[m]=n));
-const LIST=D.map(([k,n,ms])=>n+'：'+ms.join('、')).join('\n');
+let LIST=D.map(([k,n,ms])=>n+'：'+ms.join('、')).join('\n');
+const EXTRA={};
+function addModels(list){
+  list.forEach(x=>{
+    if(!x||!x.name||MODEL[x.name])return;
+    let col=D.find(d=>d[1]===x.discipline)||D[0];
+    col[2].push(x.name);MODEL[x.name]=col[1];EXTRA[x.name]=x;
+  });
+  LIST=D.map(([k,n,ms])=>n+'：'+ms.map(m=>EXTRA[m]?`${m}（${EXTRA[m].idea}）`:m).join('、')).join('\n');
+}
 const ST=["待做","進行中","有效","無效"];
 const LENSES=[
  ["蒙格","多元思維","跨學科找原因，先反過來想，避開人類誤判心理"],
@@ -301,7 +312,7 @@ function renderLat(){
   let used=0;
   $('#lat').innerHTML=D.map(([k,n,ms])=>{
     const u=ms.filter(m=>c[m]).length;used+=u;
-    return `<div class="col"><h3>${esc(n)}<span>${u}/${ms.length}</span></h3><div class="chips">${ms.map(m=>`<span class="chip${now.has(m)?' now':c[m]?' lib':''}">${esc(m)}${c[m]?`<b>${c[m]}</b>`:''}</span>`).join('')}</div></div>`}).join('');
+    return `<div class="col"><h3>${esc(n)}<span>${u}/${ms.length}</span></h3><div class="chips">${ms.map(m=>`<span class="chip${now.has(m)?' now':c[m]?' lib':''}${EXTRA[m]?' new':''}" title="${esc(EXTRA[m]?EXTRA[m].idea+'｜'+(EXTRA[m].source||''):m)}">${esc(m)}${c[m]?`<b>${c[m]}</b>`:''}</span>`).join('')}</div></div>`}).join('');
   const a=items.filter(i=>kind(i)==='ask').length;
   $('#latcount').textContent=`${used} / ${Object.keys(MODEL).length} 個模型用過 · ${a} 個問題 · ${items.length-a} 篇內容`;
 }
@@ -574,6 +585,8 @@ function renderKB(){
   const cats={};kb.forEach(k=>cats[k.cat]=(cats[k.cat]||0)+1);
   const days=new Set(kb.map(k=>k.date)).size;
   $('#kbstats').innerHTML=`<div><b>${kb.length}</b><span>則知識</span></div><div><b>${days}</b><span>天</span></div>`+Object.entries(cats).map(([c,n])=>`<div><b>${n}</b><span>${esc(c)}</span></div>`).join('');
+  const ex=Object.values(EXTRA).sort((a,b)=>String(b.added).localeCompare(String(a.added)));
+  $('#newm').innerHTML=ex.length?`<h3 style="margin:18px 0 10px">格柵新增的模型（${ex.length}）</h3><div class="kbl">${ex.slice(0,8).map(x=>`<div class="kbi" style="border-left-color:var(--brick)"><h4><em>${esc(x.discipline)}</em>${esc(x.name)}</h4><p class="m">${esc(x.added)} · ${esc(x.source)}</p><p>${esc(x.idea)}</p>${x.use?`<p><strong>怎麼用：</strong>${esc(x.use)}</p>`:''}</div>`).join('')}</div>`:'';
   const q=$('#kq').value.trim().toLowerCase();
   const list=kb.filter(k=>!q||JSON.stringify(k).toLowerCase().includes(q)).slice(0,q?60:12);
   $('#kbl').innerHTML=list.length?list.map(k=>`<div class="kbi"><h4><em>${esc(k.cat)}</em>${esc(k.title)}</h4><p class="m">${esc(k.date)} · ${esc(k.source)} · ${arr(k.models).map(esc).join('、')}</p><p>${esc(k.fact)}</p><p><strong>道理：</strong>${esc(k.lesson)}</p>${k.use?`<p><strong>怎麼用：</strong>${esc(k.use)}</p>`:''}${/^https:\/\//.test(k.url||'')?`<a href="${esc(k.url)}" target="_blank" rel="noopener">原文</a>`:''}</div>`).join('')+(q||kb.length<=12?'':`<p class="hint">只顯示最新 12 則，搜尋可找全部。</p>`)
@@ -660,6 +673,7 @@ items=lsLoad();setMode('ask');renderLenses();renderAll();renderKB();
     items=remote.concat(localOnly);lsSave();localOnly.forEach(persist);
     if(cur&&!cur.sample)cur=items.find(x=>x.id===cur.id)||cur;
     renderLat();renderLib();
+    try{const ls=await db.collection('lattice').get();addModels(ls.docs.map(d=>d.data()).sort((a,b)=>String(a.added).localeCompare(String(b.added))));renderLat();renderKB()}catch(e){}
     try{const ks=await db.collection('kb').get();const all=[];ks.docs.forEach(d=>{const x=d.data();arr(x.items).forEach(it=>all.push({...it,date:it.date||x.date||d.id}))});
       all.sort((a,b)=>String(b.date).localeCompare(String(a.date)));kb=all;renderKB()}catch(e){}
     $('#libnote').textContent='收藏庫存在你的帳號裡，只有你看得到，換裝置也在。讀過的內容會成為問問題時的參考資料。';

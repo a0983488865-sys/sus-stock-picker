@@ -522,5 +522,32 @@ check("計分板 真錢門檻：25 筆、勝率 64% 過，平均 +0.92% 沒過�
 pg = m.scoreboard_page(SB)
 check("計分板網頁可產生，標示確定買得到和樣本不足", "確定買得到" in pg and "樣本不足" in pg and "真錢門檻" in pg)
 
+# A／AR 模擬單的停利用 13:00 盤中版當時的（intraday.json 的 state／tp），不是收盤後的大盤狀態（和通知、回測一致）
+m.PAUSE.clear()
+m.STRAT = dict(policy={"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.08),
+                       "震盪": dict(on=True, min_score=35, max_streak=3, need_high=False, tp=0.04)})
+m.BARS["8101"] = [bar(D(2026, 12, 15), 50, 50, 50, 50.0), bar(D(2026, 12, 16), 52, 55, 52, 55.0)]
+m.BARS["8102"] = [bar(D(2026, 12, 15), 40, 40, 40, 40.0), bar(D(2026, 12, 16), 41, 44, 41, 44.0)]
+m.BARS["8103"] = [bar(D(2026, 12, 15), 30, 30, 30, 30.0), bar(D(2026, 12, 16), 33, 33, 33, 33.0)]   # 一字鎖死
+pk = [dict(code="8101", name="x", c=55, s=80, lock=False), dict(code="8103", name="z", c=33, s=80, lock=True)]
+pr = [dict(code="8102", name="y", c=44, s=70, lock=False)]
+fake_net(new_ledger([]), dict(date="2026-12-16", state="多頭", tp=0.08, picks=pk, picks_r=pr))
+led = m.update_paper([], D(2026, 12, 16), "震盪")   # 收盤後變成震盪（震盪停利 +4%）
+new = [o for o in led["orders"] if o["d0"] == "2026-12-16" and o["mode"] in ("A", "AR")]
+check("A／AR 停利沿用 13:00 盤中版的 +8%（收盤後大盤變震盪也不改）", len(new) == 3 and all(o["tp"] == 0.08 for o in new))
+fake_net(new_ledger([]), dict(date="2026-12-16", state="多頭", picks=pk, picks_r=pr))
+led = m.update_paper([], D(2026, 12, 16), "震盪")
+check("盤中版只記了大盤狀態 → 用那個狀態的停利（多頭 +8%）", all(o["tp"] == 0.08 for o in led["orders"] if o["d0"] == "2026-12-16" and o["mode"] in ("A", "AR")))
+fake_net(new_ledger([]), dict(date="2026-12-16", picks=pk, picks_r=pr))
+led = m.update_paper([], D(2026, 12, 16), "震盪")
+check("舊格式盤中版沒記 → 退回用收盤狀態（震盪 +4%）", all(o["tp"] == 0.04 for o in led["orders"] if o["d0"] == "2026-12-16" and o["mode"] in ("A", "AR")))
+check("空頭時的盤中版停利照 policy_tp 用多頭的", m.intra_tp(dict(state="空頭"), "震盪") == 0.08)
+m.BARS["8101"].append(bar(D(2026, 12, 17), 56, 60, 55, 57.0))
+a8 = dict(d0="2026-12-16", d1="2026-12-16", code="8101", name="x", ref=55, lim=None, sc=80, st="filled", buy=55.0, mode="A", lock=False, tp=0.08)
+fake_net(new_ledger([a8]), dict(date="2026-12-17", picks=[], picks_r=[]))
+o = next(o for o in m.update_paper([], D(2026, 12, 17), "震盪")["orders"] if o["code"] == "8101")
+check("隔天用記下的 +8%% 停利賣在 %s（不是震盪的 +4%%）" % m.round_down_tick(55 * 1.08), o["st"] == "closed" and abs(o["sell"] - m.round_down_tick(55 * 1.08)) < 1e-9)
+m.STRAT = {}
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

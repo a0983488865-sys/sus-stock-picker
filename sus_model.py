@@ -653,6 +653,15 @@ def policy_tp(state):
     """這個大盤狀態本週的停利比例；空頭（或不明）時用多頭的（模擬單、盤中版、回測共用同一個來源）"""
     return policy(state if state in ("多頭", "震盪") else "多頭")["tp"]
 
+def intra_tp(intra, close_state=None):
+    """尾盤 A／AR 模擬單的停利：用 13:00 盤中版當時的大盤狀態／停利（intraday.json 的 tp、state），
+    和 13:02 通知、回測（state13）同一個時點。舊格式的 intraday.json 沒記，才退回用收盤後的大盤狀態。"""
+    tp = (intra or {}).get("tp")
+    if isinstance(tp, (int, float)) and 0 < tp < 0.2:
+        return tp
+    st = (intra or {}).get("state")
+    return policy_tp(st if st else close_state)
+
 def policy(state):
     """這個大盤狀態本週用的參數；空頭一律不買進；緊急煞車中也不買進"""
     if state == "空頭":
@@ -1361,6 +1370,8 @@ def update_paper(evals, sdate, state=None, turn_on=False):
     try:
         intra = http_json(PAGES_URL + "intraday.json", tries=2)
         if intra.get("date") == str(today):
+            # 停利用 13:00 盤中版當時的（和 13:02 通知、回測的 state13 一致）；舊格式沒有記就退回用收盤的大盤狀態
+            tp13 = intra_tp(intra, state)
             for x in intra.get("picks", []):
                 bars = BARS.get(x["code"])
                 if bars and bars[-1]["d"] == today:
@@ -1368,17 +1379,17 @@ def update_paper(evals, sdate, state=None, turn_on=False):
                     locked = len(bars) >= 2 and is_limit_up(ref_price(bars, len(bars) - 1), tb) and tb["l"] >= tb["c"] - 1e-6
                     if locked:  # 一字鎖死（整天沒打開）：尾盤排隊幾乎買不到
                         led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
-                                                  sc=x["s"], st="unfilled", mode="A", note="一字鎖死買不到"))
+                                                  sc=x["s"], st="unfilled", mode="A", note="一字鎖死買不到", tp=tp13))
                         continue
                     led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
-                                              sc=x["s"], st="filled", buy=tb["c"], mode="A", lock=bool(x.get("lock"))))
+                                              sc=x["s"], st="filled", buy=tb["c"], mode="A", lock=bool(x.get("lock")), tp=tp13))
             log("模擬單：記錄尾盤版 %d 檔" % len(intra.get("picks", [])))
             for x in intra.get("picks_r", []):
                 bars = BARS.get(x["code"])
                 if bars and bars[-1]["d"] == today:
                     tb = bars[-1]
                     locked = len(bars) >= 2 and is_limit_up(ref_price(bars, len(bars) - 1), tb) and tb["l"] >= tb["c"] - 1e-6
-                    o_ = dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None, sc=x["s"], mode="AR", lock=bool(x.get("lock")))
+                    o_ = dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None, sc=x["s"], mode="AR", lock=bool(x.get("lock")), tp=tp13)
                     o_.update(st="unfilled", note="一字鎖死買不到") if locked else o_.update(st="filled", buy=tb["c"])
                     led["orders"].append(o_)
             if intra.get("picks_r"):
@@ -1501,7 +1512,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         log("模擬單T（轉多預警試跑）：%s" % ("、".join("%s %s %d分" % (e["code"], e["name"], e["score"]) for e in tk[:SAT_MAXN]) or "今天沒有符合多頭濾網的收漲停股"))
     mark_queue(led)
     apply_real_fills(led, load_real_fills())
-    # 新記的 A/AR/B 單記下本週機制的停利 %（之後換機制也不影響已經記的單）
+    # 新記的單記下本週機制的停利 %（之後換機制也不影響已經記的單）；A/AR 在上面已用 13:00 盤中版的停利，這裡只補 B 和舊格式
     _tp = policy_tp(state)
     for o in led["orders"]:
         if o["d0"] == str(today) and o.get("mode") in ("A", "AR", "B") and "tp" not in o:
@@ -3128,7 +3139,7 @@ def run_intraday(outdir):
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "intraday.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks],
+        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, state=M.get("state"), tp=policy_tp(M.get("state")), picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks],
                        picks_r=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks_r[:SAT_MAXN]]),
                   f, ensure_ascii=False)
     log("尾盤版已輸出")

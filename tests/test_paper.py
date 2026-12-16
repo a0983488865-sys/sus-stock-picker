@@ -276,5 +276,21 @@ _st = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 m.STRAT = dict(_st, short=m.short_review(dict(orders=[mk(2)] * 4 + [mk(-3)] * 8)))
 check("本週機制卡片的空頭列顯示做空試跑", "做空試跑（S 組" in m.strategy_html({"state": "空頭"}))
 m.STRAT = {}
+# 空頭實驗室：做多和做空用同一套標準比
+import itertools as _it
+D0 = D(2026, 1, 5)
+days_ = [D0 + datetime.timedelta(days=k) for k in range(200)]
+cut_ = days_[150]
+samp = [dict(d=d, state="空頭", sc=60, streak=1, nh=False, ld1=False, r={0.04: (3.0 if k % 3 else -2.0), 0.06: -1.0, 0.08: -1.0}) for k, d in enumerate(days_)]
+srows = [dict(key="S9 測試做空", d=d, r=(-1.0 if k % 2 else 0.5)) for k, d in enumerate(days_)]
+combos_ = [dict(zip(list(m.OPT_GRID), v)) for v in _it.product(*(m.OPT_GRID[k] for k in m.OPT_GRID))]
+lab, fw_ = m.bear_lab(samp, srows, cut_, combos_, 55, {}, "2026-12-19")
+check("空頭實驗室：做多（勝率 67%、+1.3%）排在虧錢的做空前面且過關", lab[0]["side"] == "做多" and lab[0]["pass"] and not lab[-1]["pass"])
+old_ = dict(updated=str(days_[180]), bear_pick=dict(name="做空：S9 測試做空", side="做空", key="S9 測試做空", expected=60))
+lab, fw_ = m.bear_lab(samp, srows, cut_, combos_, 55, old_, "2026-12-19")
+check("空頭實驗室：上次第一名的事後檢討只算之後的日子", fw_ and fw_["n"] == 19)
+m.STRAT = dict(_st, bear_lab=[{k: x[k] for k in ("name", "side", "train", "valid", "lb", "pass")} for x in lab], bear_pick=None)
+check("本週機制卡片顯示空頭實驗室", "空頭實驗室" in m.strategy_html({"state": "空頭"}) and "做多：" in m.strategy_html({"state": "空頭"}))
+m.STRAT = {}
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

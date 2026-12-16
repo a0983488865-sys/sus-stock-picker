@@ -1683,6 +1683,22 @@ def long_0050_stats(start=datetime.date(2014, 1, 1)):
                 hold_cagr=(hold[-1] ** (1 / yrs) - 1) * 100, hold_mdd=mdd(hold),
                 sw_cagr=(sw[-1] ** (1 / yrs) - 1) * 100, sw_mdd=mdd(sw), switches=switches)
 
+def bear_html(f):
+    """本週機制卡片空頭那一列：空頭實驗室排行（研究用）"""
+    lab = STRAT.get("bear_lab") or []
+    if not lab:
+        return "空頭實驗室：每週六開始比較「空頭時做多 vs 各種做空」哪種會贏。"
+    h = html.escape
+    pk = STRAT.get("bear_pick")
+    P = ["<b>空頭實驗室</b>（空頭時做多 vs 做空，哪種會贏；研究用，不實際出手）：%s" % (
+        ("目前第一名「%s」" % h(pk["name"])) if pk else "目前<b>沒有任何方法</b>在回測和最近驗證都過關")]
+    for i, m_ in enumerate(lab[:3], 1):
+        P.append("%d. %s%s<br>　回測 %s｜驗證 %s" % (i, "✅ " if m_.get("pass") else "", h(m_["name"]), f(m_["train"]), f(m_["valid"])))
+    fw = [x for x in (STRAT.get("bear_forward") or []) if x.get("n")][-3:]
+    if fw:
+        P.append("事後檢討：" + "；".join("%s「%s」預期 %s%% → 真實 %d 筆 %.0f%%" % (x["date"][5:], h(x["name"][:18]), x.get("expected"), x["n"], x["win"]) for x in fw))
+    return "<br>".join(P)
+
 def strategy_html(M):
     """網頁卡片：本週自動優化選出的機制、驗證成績、每月成績、換機制紀錄"""
     h = html.escape
@@ -1709,7 +1725,7 @@ def strategy_html(M):
         how = ("分數 ≥%d、連續漲停 ≤%d 根、%s、隔天 +%d%% 停利%s" % (pol["min_score"], pol["max_streak"], "要破一年新高" if pol["need_high"] else "不必破新高",
                round(pol["tp"] * 100), "（減量）" if st == "震盪" else "")) if pol["on"] else "不出手"
         f = lambda x: ("%d 筆、勝率 <b>%.0f%%</b>、平均 %+.2f%%" % (x["n"], x["win"], x["avg"])) if x.get("n") else "—"
-        stats = ("回測 %s<br>最近驗證 %s" % (f(tr), f(va))) if st != "空頭" else ""
+        stats = ("回測 %s<br>最近驗證 %s" % (f(tr), f(va))) if st != "空頭" else bear_html(f)
         P.append("<div style='margin:8px 0;padding:8px 10px;border-radius:8px;background:%s'><b class='state-%s'>%s</b>%s　%s<div class='small'>%s</div><div class='small'>%s</div></div>" % (
             "#fff8e1" if st == st_now else "#f6f7f9", st, st, "（今天）" if st == st_now else "", h(how), stats,
             h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else "")) + (
@@ -2733,7 +2749,51 @@ def short_review(led):
         v, why = "watch", "成績普通，繼續試跑到 20 筆再判斷（回測預期勝率 %.0f%%）" % SHORT_EXPECT_WIN
     return dict(n=n, win=win, avg=avg, expected=SHORT_EXPECT_WIN, verdict=v, why=why)
 
-def optimize_strategy(samples, test_days, write=False):
+def _rstats(rs):
+    n = len(rs)
+    return dict(n=n, win=round(sum(1 for r in rs if r > 0) * 100 / n, 1) if n else 0.0, avg=round(sum(rs) / n, 2) if n else 0.0)
+
+def _long_name(P):
+    return "做多：漲停股尾盤買、隔天賣（分數 ≥%d、連續漲停 ≤%d 根%s、停利 +%d%%）" % (
+        P["min_score"], P["max_streak"], "、要破一年新高" if P["need_high"] else "", round(P["tp"] * 100))
+
+def bear_lab(samples, short_rows, cut, combos, vwin, old, now):
+    """空頭實驗室：空頭時做多（各組參數裡最好的一組）和各種做空方法，用同一套挑選期／驗證期標準比較。
+    只是研究和建議，模型在空頭仍照書上規則不買進、不自動放空。回傳 (排行, 上次第一名的事後檢討或 None)。"""
+    rows = [x for x in samples if x["state"] == "空頭"]
+    tr = [x for x in rows if x["d"] < cut]; va = [x for x in rows if x["d"] >= cut]
+    M = []
+    best = None
+    for P in combos:
+        a = _opt_stats(tr, P)
+        if a["n"] >= OPT_MIN_N:
+            k_ = (wilson_lb(a["win"], a["n"]), a["avg"])
+            if best is None or k_ > best[0]:
+                best = (k_, P, a, _opt_stats(va, P))
+    if best:
+        M.append(dict(name=_long_name(best[1]), side="做多", P=best[1], train=best[2], valid=best[3]))
+    keys = sorted(set(r["key"] for r in (short_rows or [])))
+    for k in keys:
+        rs = [r for r in short_rows if r["key"] == k]
+        M.append(dict(name="做空：" + k, side="做空", key=k, train=_rstats([r["r"] for r in rs if r["d"] < cut]),
+                      valid=_rstats([r["r"] for r in rs if r["d"] >= cut])))
+    for m_ in M:
+        a, b = m_["train"], m_["valid"]
+        m_["lb"] = wilson_lb(a["win"], a["n"])
+        m_["pass"] = bool(a["n"] >= OPT_MIN_N and a["avg"] >= OPT_MIN_AVG and b["n"] >= OPT_MIN_VN and b["win"] >= vwin and b["avg"] > 0)
+    M.sort(key=lambda m_: (m_["pass"], m_["lb"], m_["train"]["avg"]), reverse=True)
+    # 上次的第一名，在上次更新之後的空頭日表現（真正的樣本外）
+    fw = None
+    pk = old.get("bear_pick")
+    if pk and old.get("updated"):
+        if pk.get("side") == "做多":
+            r_ = _opt_stats([x for x in rows if str(x["d"]) > old["updated"]], dict(DEFAULT_POLICY, **pk["P"]))
+        else:
+            r_ = _rstats([r["r"] for r in (short_rows or []) if r["key"] == pk.get("key") and str(r["d"]) > old["updated"]])
+        fw = dict(date=now, name=pk["name"], expected=pk.get("expected"), n=r_["n"], win=r_["win"], avg=r_["avg"])
+    return M, fw
+
+def optimize_strategy(samples, test_days, write=False, short_rows=None):
     """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
     排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
     門檻：挑選期 ≥OPT_MIN_N 筆、平均 ≥OPT_MIN_AVG%；驗證期（最近 OPT_VALID_DAYS 天）≥OPT_MIN_VN 筆、勝率 ≥OPT_MIN_VWIN%、平均 >0。
@@ -2801,6 +2861,21 @@ def optimize_strategy(samples, test_days, write=False):
         out["monthly"][st] = {m: _opt_stats(v, dict(chosen)) for m, v in sorted(mon.items())}
         if (old.get("policy") or {}).get(st) != chosen:
             out["history"].append(dict(date=now, state=st, policy=chosen, why=why))
+    # 空頭實驗室：空頭時做多 vs 各種做空，哪種會贏（研究用，不自動出手）
+    try:
+        lab, bfw = bear_lab(samples, short_rows, cut, combos, vwin, old, now)
+        out["bear_lab"] = [{k: m_[k] for k in ("name", "side", "train", "valid", "lb", "pass") if k in m_} for m_ in lab[:8]]
+        out["bear_forward"] = (list(old.get("bear_forward") or []) + ([bfw] if bfw else []))[-30:]
+        top = next((m_ for m_ in lab if m_["pass"]), None)
+        out["bear_pick"] = (dict({k: top[k] for k in ("name", "side", "P", "key") if k in top}, expected=top["valid"]["win"]) if top else None)
+        log("==== 空頭實驗室（空頭日 挑選期／驗證期）====")
+        for m_ in lab[:8]:
+            log("  %s %s｜挑選期 %d筆 %.0f%% %+.2f%%｜驗證期 %d筆 %.0f%% %+.2f%%" % ("✅" if m_["pass"] else "  ", m_["name"], m_["train"]["n"], m_["train"]["win"],
+                m_["train"]["avg"], m_["valid"]["n"], m_["valid"]["win"], m_["valid"]["avg"]))
+        if bfw:
+            log("  上次第一名「%s」之後真實：%d 筆、勝率 %.0f%%（預期 %s%%）" % (bfw["name"], bfw["n"], bfw["win"], bfw["expected"]))
+    except Exception as ex:
+        log("⚠ 空頭實驗室失敗：%s" % traceback.format_exc()[-300:])
     # 空頭：做空試跑（S 組模擬單）也納入每週檢討，空頭期間學習迴圈不停擺；只給建議，不會自動出手
     try:
         with open(os.path.join(HERE, "data", "paper.json"), encoding="utf-8") as f:
@@ -2828,9 +2903,12 @@ def research_short(data, test_days, states, tw):
     回測股票池只含現在還上市的股票：下市的爛股不在裡面，對放空是「偏保守」。"""
     from collections import defaultdict
     S = defaultdict(lambda: dict(n=0, w=0, r=0.0, sq=0))
-    def addr(key, st, r, sq):
+    RW = []   # 空頭日的每一筆（給每週「空頭實驗室」分挑選期／驗證期）
+    def addr(key, st, r, sq, d=None):
         for k in ((key, st), (key, "全部")):
             g = S[k]; g["n"] += 1; g["w"] += r > 0; g["r"] += r; g["sq"] += sq
+        if st == "空頭" and d is not None:
+            RW.append(dict(key=key, d=d, r=r))
     def cover_from(bars, k, entry, tp=0.06):
         lim = entry * (1 - tp); stuck = 0
         while k < len(bars):
@@ -2865,19 +2943,19 @@ def research_short(data, test_days, states, tw):
             for sg in sigs:
                 cp = cover_from(bars, i + 1, b["c"])
                 if cp is not None:
-                    addr(sg + "｜尾盤空、隔天跌6%或收盤回補", st, (1 - cp / b["c"] - COST_SHORT) * 100, is_limit_up(b["c"], nb))
+                    addr(sg + "｜尾盤空、隔天跌6%或收盤回補", st, (1 - cp / b["c"] - COST_SHORT) * 100, is_limit_up(b["c"], nb), d)
                 if i + 5 < len(bars):
-                    addr(sg + "｜尾盤空、抱5天收盤回補", st, (1 - bars[i + 5]["c"] / b["c"] - COST_SHORT) * 100, 0)
+                    addr(sg + "｜尾盤空、抱5天收盤回補", st, (1 - bars[i + 5]["c"] / b["c"] - COST_SHORT) * 100, 0, d)
             if (weak or falling) and not (is_limit_down(b["c"], nb) and nb["h"] <= nb["l"]):
-                addr("S5 弱勢股（S2或S3）隔天開盤空、收盤回補（當沖）", st, (1 - nb["c"] / nb["o"] - COST_DT) * 100, is_limit_up(b["c"], nb))
+                addr("S5 弱勢股（S2或S3）隔天開盤空、收盤回補（當沖）", st, (1 - nb["c"] / nb["o"] - COST_DT) * 100, is_limit_up(b["c"], nb), d)
     # 大盤本身：空加權指數（類似放空 0050 或買反一 00632R，成本約 0.4%）
     txi = {b["d"]: k for k, b in enumerate(tw)}
     for d in test_days:
         k = txi.get(d); st = states.get(d)
         if k is None or not st or k + 5 >= len(tw):
             continue
-        addr("S6 空大盤（加權指數）隔天收盤回補", st, (1 - tw[k + 1]["c"] / tw[k]["c"] - 0.004) * 100, 0)
-        addr("S6 空大盤（加權指數）抱5天", st, (1 - tw[k + 5]["c"] / tw[k]["c"] - 0.004) * 100, 0)
+        addr("S6 空大盤（加權指數）隔天收盤回補", st, (1 - tw[k + 1]["c"] / tw[k]["c"] - 0.004) * 100, 0, d)
+        addr("S6 空大盤（加權指數）抱5天", st, (1 - tw[k + 5]["c"] / tw[k]["c"] - 0.004) * 100, 0, d)
     log("")
     log("==== 做空研究（已扣成本；勝率＝放空有賺的比例；軋空＝隔天漲停）====")
     out = {}
@@ -2890,6 +2968,7 @@ def research_short(data, test_days, states, tw):
                 out.setdefault(key, {})[st] = dict(n=g["n"], w=round(g["w"] * 100 / g["n"], 1), r=round(g["r"] / g["n"], 2), sq=round(g["sq"] * 100 / g["n"], 1))
         log("SHORT %s｜%s" % (key, "｜".join(parts)))
     print("SHORTJSON " + json.dumps(out, ensure_ascii=False), flush=True)
+    return out, RW
 
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
@@ -3066,16 +3145,17 @@ def run_backtest(days=60, workers=4, outdir=None):
         research_extra(data, alld, test_days)
     if os.environ.get("SUS_SWING") == "1":
         research_swing(data, alld, test_days, states, cands)
-    if os.environ.get("SUS_OPT") == "1":
+    short_rows = None
+    if os.environ.get("SUS_SHORT", "1") == "1" or os.environ.get("SUS_OPT") == "1":
         try:
-            optimize_strategy(opt_samples, test_days, os.environ.get("SUS_OPT_WRITE") == "1")
-        except Exception:
-            log("⚠ 自動優化失敗：%s" % traceback.format_exc()[-400:])
-    if os.environ.get("SUS_SHORT", "1") == "1":
-        try:
-            research_short(data, test_days, states, tw)
+            short_rows = research_short(data, test_days, states, tw)[1]
         except Exception as ex:
             log("⚠ 做空研究失敗：%s" % traceback.format_exc()[-300:])
+    if os.environ.get("SUS_OPT") == "1":
+        try:
+            optimize_strategy(opt_samples, test_days, os.environ.get("SUS_OPT_WRITE") == "1", short_rows=short_rows)
+        except Exception:
+            log("⚠ 自動優化失敗：%s" % traceback.format_exc()[-400:])
     log("")
     log("回測期間 %s ~ %s（%d 天），隔天＝下一個交易日" % (test_days[0], test_days[-1], len(test_days)))
     log("分類 | 檔次 | 隔天收紅 | 隔天盤中曾漲6% | 隔天收漲6%以上 | 隔天漲停 | 隔天跌停 | 隔天平均 | 5天平均")

@@ -338,5 +338,78 @@ o1 = next(o for o in led4["orders"] if o["code"] == "1111")
 check("T 組隔天碰到 +4%% 賣在 %s" % m.round_down_tick(110 * 1.04), o1["st"] == "closed" and abs(o1["sell"] - m.round_down_tick(110 * 1.04)) < 1e-9)
 check("模擬單區顯示 T 組", "T 轉多預警試跑" in m.paper_html(led4))
 m.STRAT = {}
+
+# 8) 尾盤 13:25 漲停價掛買的成交規則（回測與模擬單共用）
+prev = 50.0   # 漲停 55.0
+check("收盤低於漲停：以收盤價成交", m.close_fill(prev, bar(D(2026, 12, 1), 52, 55, 51, 53.5)) == (True, False))
+check("收盤鎖漲停（盤中打開過）：保守當作買不到", m.close_fill(prev, bar(D(2026, 12, 1), 52, 55, 51, 55)) == (False, True))
+check("收盤鎖漲停（盤中打開過）：樂觀當作買得到", m.close_fill(prev, bar(D(2026, 12, 1), 52, 55, 51, 55), "opt") == (True, True))
+check("一字漲停：樂觀也買不到", m.close_fill(prev, bar(D(2026, 12, 1), 55, 55, 55, 55), "opt") == (False, True))
+
+# 9) 回測的 13:00 盤中K：只用 13:00 以前的 60 分 K，不含 13:00 那根和收盤競價
+tz8 = datetime.timezone(datetime.timedelta(hours=8))
+def ts(h, mi=0): return int(datetime.datetime(2026, 12, 1, h, mi, tzinfo=tz8).timestamp())
+hours = [(9, 0), (10, 0), (11, 0), (12, 0), (13, 0), (13, 30)]
+fake_q = dict(open=[50, 52, 54, 55, 55, 53], high=[52, 54, 55, 55, 55, 53], low=[49.5, 51, 53, 55, 52, 53], close=[52, 54, 55, 55, 53, 53], volume=[100, 200, 300, 400, 500, 0])
+m.http_json = lambda url, tries=3, wait=1.0: dict(chart=dict(result=[dict(timestamp=[ts(*x) for x in hours], indicators=dict(quote=[fake_q]))]))
+db = m.yahoo_decision_bars("9999.TW")[D(2026, 12, 1)]
+check("13:00 盤中K＝9:00~12:59（收 55、量 1000、最低 49.5），沒偷看收盤的 53", (db["c"], db["v"], db["l"], db["h"]) == (55, 1000, 49.5, 55))
+
+# 10) 模擬單：尾盤單收盤鎖漲停 → 標 qlu；主要成績和回測一樣假設買得到，另列「確定買得到」
+m.BARS.clear()
+m.BARS["7001"] = [bar(D(2026, 12, 14), 48, 50, 47, 50.0), bar(D(2026, 12, 15), 51, 55, 50.5, 55.0), bar(D(2026, 12, 16), 56, 58, 54, 57)]   # 收在漲停 55
+m.BARS["7002"] = [bar(D(2026, 12, 14), 48, 50, 47, 50.0), bar(D(2026, 12, 15), 51, 55, 50.5, 53.0), bar(D(2026, 12, 16), 53, 54, 52, 53.5)]  # 盤中漲停、收 53
+orders = [dict(d0="2026-12-15", d1="2026-12-15", code=c_, name=c_, ref=55, lim=None, sc=80, st="filled", buy=b_, mode="A", lock=False, tp=0.06)
+          for c_, b_ in (("7001", 55.0), ("7002", 53.0))]
+fake_net(new_ledger(orders), dict(date="2026-12-16", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 16))
+q1 = next(o for o in led["orders"] if o["code"] == "7001"); q2 = next(o for o in led["orders"] if o["code"] == "7002")
+check("收盤鎖漲停的 A 單標 qlu，收盤打開的不標", q1.get("qlu") is True and q2.get("qlu") is False)
+check("A 組主要成績兩筆都算（假設買得到，和回測同口徑）", led["summaryA"]["n"] == 2)
+check("確定買得到只算收盤打開那筆", led["summarySure"]["A"]["n"] == 1 and abs(led["summarySure"]["A"]["avg"] - q2["ret"]) < 1e-9)
+check("模擬單區同時列確定買得到的成績", "收盤鎖在漲停的，排隊多半買不到" in m.paper_html(led) and "只算確定買得到的" in m.paper_html(led))
+
+# 11) 真實成交紀錄 data/real_fills.json：算出真實成交率（分收盤鎖漲停／沒鎖）
+rf_path = os.path.join(tempfile.mkdtemp(), "real_fills.json")
+with open(rf_path, "w", encoding="utf-8") as f:
+    f.write('{"_說明": "x", "2026-12-15": {"7001": "沒成交", "7002": "成交", "9999": "看不懂"}}')
+rf = m.load_real_fills(rf_path)
+check("讀真實成交紀錄（略過說明和看不懂的值）", rf == {("2026-12-15", "7001"): False, ("2026-12-15", "7002"): True})
+m.apply_real_fills(led, rf)
+R = led["summaryReal"]
+check("真實成交率：2 筆成交 1 筆；鎖漲停 1 筆成交 0 筆", (R["n"], R["filled"], R["nq"], R["filled_q"]) == (2, 1, 1, 0))
+check("真的買到的那筆有算成績", R["closed"] == 1 and abs(R["avg"] - q2["ret"]) < 1e-9)
+fake_net(new_ledger([dict(o) for o in led["orders"] if o["code"] in ("7001", "7002")]), dict(date="2026-12-16", picks=[], picks_r=[]))
+m.REAL_FILLS_PATH = rf_path
+led_r = m.update_paper([], D(2026, 12, 16))
+check("真實紀錄說沒成交的，不算進主要成績", led_r["summaryA"]["n"] == 1 and next(o for o in led_r["orders"] if o["code"] == "7001")["real"] is False)
+with open(rf_path, "w", encoding="utf-8") as f:
+    f.write('{"2026-12-15": {"7002": "成交"}}')
+m.apply_real_fills(led_r, m.load_real_fills(rf_path))
+check("紀錄檔刪掉的那筆，帳本也清掉", "real" not in next(o for o in led_r["orders"] if o["code"] == "7001"))
+# 緊急煞車：6 筆鎖漲停（qlu）的 A 單虧損也要能觸發
+m.STRAT = dict(updated="2026-12-01", policy={})
+bad = [dict(d0="2026-12-%02d" % (2 + k), code="80%02d" % k, name="x", mode="A", st="closed", ret=-3.0, qlu=True) for k in range(6)]
+lb = dict(orders=bad, start="2026-12-01")
+m.update_brake(lb, D(2026, 12, 10))
+check("鎖漲停的 A 單連虧也會觸發緊急煞車", "多頭" in lb.get("pause", {}))
+m.STRAT = {}
+check("模擬單區顯示真實下單紀錄", "真實下單紀錄" in m.paper_html(led) and "real_fills.json" in m.paper_html(led))
+check("沒有紀錄檔時是空的", m.load_real_fills(rf_path + ".none") == {})
+
+# 12) 每週自動優化：挑參數用「假設買得到」的樣本，另算「確定買得到」的保守對照
+m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
+m.load_strategy = lambda: {}
+days = [D(2026, 1, 1) + datetime.timedelta(days=k) for k in range(100)]
+smp = [dict(d=days[k % 100], state="多頭", sc=70, streak=1, nh=True, ld1=False, sure=(k % 10 == 0),
+            r={tp_: (3.0 if k % 4 else -2.0) for tp_ in m.OPT_TPS}) for k in range(400)]
+out = m.optimize_strategy(smp, days)
+su = out["stats"]["多頭"]["sure"]
+check("自動優化用全部樣本挑參數、多頭出手", out["policy"]["多頭"]["on"] and out["stats"]["多頭"]["train"]["n"] > 100)
+check("保守對照只算 sure 的樣本（40 筆）", su is not None and su["n"] == 40)
+m.STRAT = out
+html_ = m.strategy_html({"state": "多頭"})
+check("本週機制卡片同時顯示兩種回測數字", "假設收盤鎖漲停也買得到" in html_ and "全期只算確定買得到的 40 筆" in html_)
+m.STRAT = {}
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

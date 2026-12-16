@@ -68,5 +68,29 @@ check("除權息日收漲停 104.5（參考價 95）算漲停", I["limit_up"] an
 bars = m.merge_today([dict(b) for b in hist], dict(snap, prev=None))
 check("沒有參考價時退回用昨收（不算漲停）", not m.indicators(bars, None)["limit_up"])
 
+# 6) 即時行情並行抓：每一檔都要拿到；第一次失敗的批次要在補抓那輪拿回來
+import tempfile, threading
+base = {"%04d" % (1101 + k): dict(mkt="TW" if k % 2 else "TWO") for k in range(250)}
+calls = {}; lock = threading.Lock()
+def mis_json(url, tries=3, wait=1.0):
+    q = url.split("ex_ch=")[1].split("&")[0]
+    with lock:
+        calls[q] = calls.get(q, 0) + 1; n = calls[q]
+    if q.startswith("otc_1101") and n == 1:
+        raise RuntimeError("timeout")
+    rows = [dict(c=x.split("_")[1].split(".")[0], y="100", z="105", d="20261216", n="x", v="10", u="110", w="90", a="105.5_", b="105_") for x in q.split("|")]
+    return dict(msgArray=rows)
+m.http_json = mis_json; m.time.sleep = lambda s: None
+live, ld = m.fetch_live(base)
+check("即時行情並行抓到全部 250 檔（含補抓）", len(live) == 250 and ld == D(2026, 12, 16))
+check("失敗的那一批有補抓", calls.get(next(k for k in calls if k.startswith("otc_1101"))) == 2)
+
+# 7) 產業分類每月快取：有快取就不再連網
+m.CACHE_DIR = tempfile.mkdtemp()
+m._fetch_industry = lambda: {"%04d" % k: "24" for k in range(1000, 2600)}
+first = m.fetch_industry()
+m._fetch_industry = lambda: (_ for _ in ()).throw(RuntimeError("不該連網"))
+check("產業分類第二次讀本月快取", m.fetch_industry() == first and len(first) == 1600)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

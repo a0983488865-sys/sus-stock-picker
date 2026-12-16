@@ -37,6 +37,10 @@ def log(msg):
 # ---------------------------------------------------------------- 網路
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 
+def tw_now():
+    """台灣時間（不帶時區的 datetime），不受機器 TZ 設定影響"""
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=8)
+
 def http_json(url, tries=3, wait=1.0):
     last = None
     for i in range(tries):
@@ -1485,15 +1489,17 @@ def core_html(M, led):
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
     log("== 網站版：計算全市場 ==")
+    side = ThreadPoolExecutor(max_workers=2)
+    f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和當日行情同時抓
     snap, sdate = fetch_today()
     if not snap:
         raise SystemExit("抓不到當日行情")
-    disp = fetch_disposal()
+    disp = f_disp.result()
     M = market_state(snap)
     log("大盤判斷依據：加權 %s（資料日 %s）月線 %s 季線 %s｜4 大權值股平均 %s｜漲停 %d 跌停 %d → %s" % (
         fmt(M.get("taiex")), M.get("taiex_date"), fmt(M.get("taiex_ma20")), fmt(M.get("taiex_ma60")),
         ("%+.2f%%" % M["w_avg"]) if M.get("w_avg") is not None else "-", M.get("n_lu", 0), M.get("n_ld", 0), M.get("state")))
-    M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
+    M["indm"] = f_ind.result(); M["ist"] = group_stats(snap, M["indm"]); side.shutdown(wait=False)
     codes = [c for c, s in snap.items() if is_stock(c) and (s["v"] or 0) >= 50000 and (s["c"] or 0) > 0]
     log("全市場 %d 檔" % len(codes))
     def job(code):
@@ -1641,6 +1647,27 @@ IND_NAMES = {"01": "水泥", "02": "食品", "03": "塑膠", "04": "紡織", "05
 IND_URLS = ["https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"]
 
 def fetch_industry():
+    """產業分類幾乎不會變 → 以月為單位快取（和歷史最高價放同一個 actions/cache 資料夾）"""
+    cf = os.path.join(CACHE_DIR, "industry_%s.json" % tw_now().strftime("%Y-%m"))
+    try:
+        with open(cf, encoding="utf-8") as f:
+            out = json.load(f)
+        if len(out) >= 1500:
+            log("產業分類：用本月快取（%d 檔）" % len(out))
+            return out
+    except Exception:
+        pass
+    out = _fetch_industry()
+    if len(out) >= 1500:
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(cf, "w", encoding="utf-8") as f:
+                json.dump(out, f, ensure_ascii=False)
+        except Exception as e:
+            log("（產業分類快取寫入失敗：%s）" % str(e)[:50])
+    return out
+
+def _fetch_industry():
     out = {}
     for url in IND_URLS:
         try:
@@ -1694,6 +1721,7 @@ def ind_name(v):
     return IND_NAMES.get(v, v)
 
 # ---------------------------------------------------------------- 盤中尾盤版
+LIVE_WORKERS = 3   # 即時行情同時抓幾批
 MIS = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={q}&json=1&delay=0&_={t}"
 
 def fetch_live(base):
@@ -1704,20 +1732,29 @@ def fetch_live(base):
     chunks = [codes[k:k + 80] for k in range(0, len(codes), 80)]
     failed = []
     rounds = 0
+    from concurrent.futures import ThreadPoolExecutor
+    def get(chunk):
+        q = "|".join(("tse_%s.tw" if mk == "TW" else "otc_%s.tw") % c for c, mk in chunk)
+        try:
+            return http_json(MIS.format(q=q, t=int(time.time() * 1000)), tries=3)
+        except Exception as e:
+            return e
+        finally:
+            time.sleep(0.4)
+    t0 = time.time()
     while chunks and rounds < 3:
         rounds += 1
         if rounds > 1:
             log("即時行情：第 %d 次補抓失敗的 %d 批" % (rounds, len(chunks)))
             time.sleep(3)
-        for chunk in chunks:
-            q = "|".join(("tse_%s.tw" if mk == "TW" else "otc_%s.tw") % c for c, mk in chunk)
-            try:
-                j = http_json(MIS.format(q=q, t=int(time.time() * 1000)), tries=3)
-            except Exception as e:
-                log("⚠ 即時行情批次失敗：%s" % str(e)[:80]); failed.append(chunk); continue
-            _mis_rows(j, base, live)
-            time.sleep(0.4)
+        # 一批要等證交所好幾秒（盤中約 10 秒），同時抓幾批；補抓那幾輪改成一次一批，避免被擋
+        with ThreadPoolExecutor(max_workers=LIVE_WORKERS if rounds == 1 else 1) as ex:
+            for chunk, j in zip(chunks, ex.map(get, chunks)):
+                if isinstance(j, Exception):
+                    log("⚠ 即時行情批次失敗：%s" % str(j)[:80]); failed.append(chunk); continue
+                _mis_rows(j, base, live)
         chunks, failed = failed, []
+    log("即時行情：%d 批抓取耗時 %.0f 秒" % (len(codes) // 80 + 1, time.time() - t0))
     if chunks:
         log("⚠ 即時行情：仍有 %d 批（約 %d 檔）抓不到" % (len(chunks), sum(len(c) for c in chunks)))
     date = max([x["date"] for x in live.values() if x.get("date")] or [None])
@@ -1776,7 +1813,7 @@ def fetch_today():
     except Exception as e:
         log("⚠ 即時行情失敗，改用開放資料：%s" % e)
         return base, bdate
-    tw = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    tw = tw_now()
     if live and ldate and str(ldate) == str(tw.date()) and tw.weekday() < 5 and tw.strftime("%H%M") < "1335":
         log("⚠ 現在台灣 %s 還沒收盤，不用今天盤中價當收盤，改用前一交易日資料" % tw.strftime("%H:%M"))
         return base, bdate
@@ -1792,7 +1829,7 @@ def fetch_today():
 def write_live(outdir, snap, ldate):
     """盤中全市場即時價（給「我的持股」和首頁用，讓網頁在盤中也跟著更新）"""
     try:
-        tw = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+        tw = tw_now()
         st = {}
         for c, x in snap.items():
             if not x.get("c"):
@@ -1808,17 +1845,20 @@ def run_intraday(outdir):
     log("== 盤中尾盤版 ==")
     os.makedirs(outdir, exist_ok=True)
     keep_pages_files(outdir, ["index.html", "data.json", "paper.json", "market.json", "disposal_history.json"])
+    from concurrent.futures import ThreadPoolExecutor
+    side = ThreadPoolExecutor(max_workers=2)
+    f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和即時行情同時抓
     base, _ = fetch_snapshot()
     snap, ldate = fetch_live(base)
     if not snap:
         raise SystemExit("抓不到即時行情")
-    disp = fetch_disposal()
+    disp = f_disp.result()
     write_live(outdir, snap, ldate)
     M = market_state(snap)
     log("大盤判斷依據：加權 %s（資料日 %s）月線 %s 季線 %s｜4 大權值股平均 %s｜漲停 %d 跌停 %d → %s" % (
         fmt(M.get("taiex")), M.get("taiex_date"), fmt(M.get("taiex_ma20")), fmt(M.get("taiex_ma60")),
         ("%+.2f%%" % M["w_avg"]) if M.get("w_avg") is not None else "-", M.get("n_lu", 0), M.get("n_ld", 0), M.get("state")))
-    M["indm"] = fetch_industry(); M["ist"] = group_stats(snap, M["indm"])
+    M["indm"] = f_ind.result(); M["ist"] = group_stats(snap, M["indm"]); side.shutdown(wait=False)
     # 前一晚美股費半（回測：跌超過 3% 時，尾盤買勝率 65%、隔天跌停機率 8%，約平常 3 倍 → 減量）
     try:
         sb, _ = _yahoo("%5ESOX", "1mo", "1d")
@@ -1855,7 +1895,7 @@ def run_intraday(outdir):
     for e in sorted(picks, key=lambda e: -e["score"]):
         log("  %s %s %d分 現價%s %+.1f%%" % (e["code"], e["name"], e["score"], fmt(e["I"]["c"]), e["I"]["pct"]))
     now = datetime.datetime.now().strftime("%H:%M")
-    tw_today = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).date()
+    tw_today = (tw_now()).date()
     # 只有「當天交易時段 9:00~13:25」產生的才算數；收盤後、半夜或週末延遲跑出來的都當成太晚（不列入模擬單）
     late = now > "13:25" or now < "09:00" or str(ldate) != str(tw_today)
     if late:

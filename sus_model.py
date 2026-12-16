@@ -461,6 +461,29 @@ def indicators(bars, ath_prior):
     return I
 
 # ---------------------------------------------------------------- 大盤
+def daily_upto(sym, mis_q, sd, label, rng="1y"):
+    """Yahoo 日K，只取到 sd（清單的行情日期）為止。
+    盤中時 Yahoo 常常「多一根今天的盤中K、又缺前一個交易日那根」（12/16 實測：…12/14、12/16），
+    缺 sd 那根時用證交所即時行情補：資料日 = sd 用成交價 z；資料日已是下一個交易日就用它的昨收 y（= sd 收盤）。"""
+    bars, _ = _yahoo(sym, rng, "1d")
+    if not sd:
+        return bars
+    bars = [b for b in bars if b["d"] <= sd]
+    if bars and bars[-1]["d"] < sd:
+        try:
+            j = http_json(MIS.format(q=mis_q, t=int(time.time() * 1000)), tries=2)
+            r = (j.get("msgArray") or [{}])[0]
+            d = roc_to_date(r.get("d")); z = num(r.get("z")); y = num(r.get("y"))
+            px = z if d == sd else (y if d and d > sd else None)
+            if px:
+                log("%s：Yahoo 只到 %s，已用證交所即時行情補上 %s 的 %s" % (label, bars[-1]["d"], sd, fmt(px)))
+                bars.append(dict(d=sd, o=px, h=px, l=px, c=px, v=0))
+            else:
+                log("⚠ %s：Yahoo 只到 %s，證交所即時行情也補不到 %s" % (label, bars[-1]["d"], sd))
+        except Exception as e:
+            log("⚠ 補 %s 失敗：%s" % (label, str(e)[:60]))
+    return bars
+
 WEIGHTS = [("2330", "台積電"), ("2454", "聯發科"), ("2317", "鴻海"), ("2382", "廣達")]
 
 def market_state(snap):
@@ -473,28 +496,14 @@ def market_state(snap):
     M["w_avg"] = sum(pcts) / len(pcts) if pcts else None
     # 加權指數
     try:
-        bars, _ = _yahoo("%5ETWII", "1y", "1d")
         sd = max([x.get("date") for x in snap.values() if x.get("date")] or [None])
-        # 盤中跑「前一天收盤」清單時，Yahoo 會多一根今天的盤中K → 切掉，大盤判斷和個股資料同一天
-        if sd:
-            bars = [b for b in bars if str(b["d"]) <= str(sd)]
+        M["snap_date"] = sd
+        # 只用到行情日期為止；Yahoo 缺那一天就用證交所即時行情補（見 daily_upto）
+        bars = daily_upto("%5ETWII", "tse_t00.tw", sd, "加權指數")
         cl = [b["c"] for b in bars]
-        M["taiex"] = cl[-1]; M["taiex_pct"] = (cl[-1] / cl[-2] - 1) * 100
         M["taiex_date"] = bars[-1]["d"]
-        # Yahoo 指數還沒更新到今天 → 用證交所即時行情補上今天的加權指數
-        if sd and bars[-1]["d"] < sd:
-            try:
-                j = http_json(MIS.format(q="tse_t00.tw", t=int(time.time() * 1000)), tries=2)
-                r = (j.get("msgArray") or [{}])[0]
-                z = num(r.get("z")); d = roc_to_date(r.get("d"))
-                if z and d == sd:
-                    cl.append(z); M["taiex_date"] = d
-                    log("加權指數：Yahoo 只到 %s，已用證交所即時行情補上 %s 的 %s" % (bars[-1]["d"], d, fmt(z)))
-            except Exception as e:
-                log("⚠ 補今天加權指數失敗：%s" % str(e)[:60])
         M["taiex"] = cl[-1]; M["taiex_pct"] = (cl[-1] / cl[-2] - 1) * 100
         M["taiex_ma20"] = ma(cl, 20); M["taiex_ma60"] = ma(cl, 60)
-        M["snap_date"] = sd
         if sd and M["taiex_date"] != sd:
             M["notes"].insert(0, "⚠ 加權指數資料只到 %s，和今天行情日期 %s 對不上，大盤判斷可能用到舊資料。" % (M["taiex_date"], sd))
     except Exception as e:
@@ -1149,8 +1158,7 @@ def update_paper(evals, sdate):
         led[key] = dict(n=len(cl_), win=sum(1 for o in cl_ if o["ret"] > 0), avg=(sum(o["ret"] for o in cl_) / len(cl_)) if cl_ else 0.0)
     # 0050 同期對照（從帳本開始日收盤到今天收盤）
     try:
-        eb, _ = _yahoo("0050.TW", "1y", "1d")
-        eb = [b for b in eb if b["d"] <= today]  # 盤中延遲重跑前一天清單時，不要用到今天的盤中價
+        eb = daily_upto("0050.TW", "tse_0050.tw", today, "0050")  # 盤中延遲重跑前一天清單時，不要用到今天的盤中價
         st0 = datetime.date.fromisoformat(str(led.get("start")))
         b0 = next((b for b in eb if b["d"] >= st0), None)
         if b0:
@@ -1442,7 +1450,7 @@ def core_html(M, led):
     """0050 核心 + 短線衛星 配置建議"""
     h = html.escape
     try:
-        eb, _ = _yahoo("0050.TW", "2y", "1d")
+        eb = daily_upto("0050.TW", "tse_0050.tw", M.get("snap_date"), "0050", "2y")
         cl = [b["c"] for b in eb]
         p, m200 = cl[-1], (sum(cl[-200:]) / 200 if len(cl) >= 200 else None)
     except Exception as ex:

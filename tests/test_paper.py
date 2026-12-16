@@ -422,6 +422,18 @@ e_ = 100.0   # +4% → 104.0，檔位 0.5
 check("最高價剛好碰到停利價 → 收盤賣", m.sell_next(bar(D(2026, 12, 2), 101, 104.0, 100, 102), e_, 0.04) == (102, "收盤賣"))
 check("最高價超過停利價一檔 → 停利價賣到", m.sell_next(bar(D(2026, 12, 2), 101, 104.5, 100, 102), e_, 0.04)[0] == 104.0)
 check("開盤就超過 → 開盤價", m.sell_next(bar(D(2026, 12, 2), 105, 106, 103, 104), e_, 0.04) == (105, "開盤達標"))
+check("開盤剛好等於停利價、盤中沒超過 → 收盤賣", m.sell_next(bar(D(2026, 12, 2), 104.0, 104.0, 102, 103), e_, 0.04) == (103, "收盤賣"))
+m.BARS.clear()
+m.BARS["7004"] = [bar(D(2026, 12, 14), 48, 50, 47, 50.0), bar(D(2026, 12, 15), 51, 55, 50.5, 53.0),
+                  bar(D(2026, 12, 16), 47.7, 47.7, 47.7, 47.7), bar(D(2026, 12, 17), 46, 48, 45, 47)]   # 12/16 一字跌停
+a7 = dict(d0="2026-12-15", d1="2026-12-15", code="7004", name="x", ref=53, lim=None, sc=80, st="filled", buy=53.0, mode="A", lock=False, tp=0.04)
+fake_net(new_ledger([dict(a7)]), dict(date="2026-12-16", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 16))
+check("模擬單隔天一字跌停：當天不結算", next(o for o in led["orders"] if o["code"] == "7004")["st"] == "filled")
+fake_net(new_ledger([dict(a7)]), dict(date="2026-12-17", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 17))
+o7 = next(o for o in led["orders"] if o["code"] == "7004")
+check("模擬單一字跌停順延到隔天開盤賣", o7["st"] == "closed" and o7["sell"] == 46 and o7["d2"] == "2026-12-17")
 m.BARS.clear()
 m.BARS["7003"] = [bar(D(2026, 12, 14), 48, 50, 47, 50.0), bar(D(2026, 12, 15), 51, 55, 50.5, 53.0), bar(D(2026, 12, 16), 53, 55.0, 52, 54.0)]
 ar_ = dict(d0="2026-12-15", d1="2026-12-15", code="7003", name="x", ref=53, lim=None, sc=80, st="filled", buy=53.0, mode="AR", lock=False, tp=0.04)

@@ -1216,10 +1216,10 @@ def pos_amount(state_or_mode):
     return SAT_POS["震盪"] if state_or_mode in ("震盪", "AR") else SAT_POS["多頭"]
 
 def sell_next(b, entry, tp):
-    """隔天賣：掛 +tp 停利（價格取到檔位）。開盤就超過→開盤價；盤中最高價要超過停利價一檔才算成交
-    （剛好碰到停利價時前面可能還有人排隊）；沒成交→收盤賣。回傳 (價格, 說明)"""
+    """隔天賣：掛 +tp 停利（價格取到檔位）。開盤或盤中最高價都要超過停利價一檔才算成交
+    （剛好碰到停利價時前面可能還有人排隊）：開盤就超過→開盤價；盤中超過→停利價；沒成交→收盤賣。回傳 (價格, 說明)"""
     tpx = round_down_tick(entry * (1 + tp))
-    if b["o"] >= tpx - 1e-9:
+    if b["o"] >= tpx + tick(tpx) - 1e-9:
         return b["o"], "開盤達標"
     if b["h"] >= tpx + tick(tpx) - 1e-9:
         return tpx, "盤中 +%d%% 賣" % round(tp * 100)
@@ -1434,11 +1434,14 @@ def update_paper(evals, sdate, state=None, turn_on=False):
             o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
             continue
         if o["st"] == "filled":
-            b2 = next_bar(bars, b1["d"])
+            b2 = next_bar(bars, b1["d"]); stuck = False
+            # 一字跌停（整天鎖跌停）賣不掉 → 順延到能賣的那天開盤賣（和回測一樣）
+            while b2 and b2["d"] <= today and b2["h"] <= b2["l"] and is_limit_down(ref_price(bars, bars.index(b2)), b2):
+                b2 = next_bar(bars, b2["d"]); stuck = True
             if not b2 or b2["d"] > today:
                 continue
             tpr = o.get("tp", PAPER_TP)
-            o["sell"], o["how"] = sell_next(b2, o["buy"], tpr)
+            o["sell"], o["how"] = (b2["o"], "一字跌停賣不掉，順延開盤賣") if stuck else sell_next(b2, o["buy"], tpr)
             o["d2"] = str(b2["d"]); o["st"] = "closed"
             o["ret"] = round((o["sell"] / o["buy"] - 1 - trade_cost(pos_amount(o.get("mode")))) * 100, 2)
     # C 組：動能輪動（每 20 個交易日換一次：60 日漲幅最大、在季線上、量 ≥500 張的 10 檔，隔天開盤買、持有 20 天）

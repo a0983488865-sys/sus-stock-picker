@@ -46,6 +46,7 @@ jobs:
                   d = json.loads(body); n = len(d.get("stocks", []))
                   info.append("清單日期=%s 檔數=%d 大盤=%s" % (d.get("date"), n, d.get("market", {}).get("state")))
                   if n < 1000: bad.append("清單只有 %d 檔（異常）" % n)
+                  info.append("ETF 價格 %d 檔，00632R=%s" % (len(d.get("etf") or {}), (d.get("etf") or {}).get("00632R")))
                   if exp == "daily" and d.get("date") != today: bad.append("每日清單日期 %s 不是今天 %s（若今天休市則正常）" % (d.get("date"), today))
               if f in ("market.json", "intraday.json"):
                   info.append("%s gen=%s" % (f, json.loads(body).get("gen")))

@@ -498,7 +498,8 @@ def SO(code, mode, d0, d2, ret, **kw):
 sb_orders = [SO("1", "A", "2026-12-10", "2026-12-11", 2.0, qlu=False),           # 確定買得到
              SO("2", "A", "2026-12-10", "2026-12-11", 5.0, qlu=True),            # 收盤鎖漲停 → 只進參考
              SO("3", "A", "2026-12-11", "2026-12-14", 3.0),                      # 還沒判斷 → 只進參考、算未確認
-             SO("4", "A", "2026-12-11", "2026-12-14", -1.0, qlu=True, real=True),  # 你記了有成交 → 確定
+             SO("4", "A", "2026-12-11", "2026-12-14", -1.0, qlu=False, real=True), # 沒鎖、你記了有成交 → 確定
+             SO("4b", "A", "2026-12-11", "2026-12-14", 6.0, qlu=True, real=True), # 鎖漲停但你記了有成交 → 只進參考、另外列
              SO("5", "A", "2026-12-11", "2026-12-14", 4.0, qlu=False, real=False), # 你記了沒成交 → 都不算
              dict(d0="2026-12-15", d1="2026-12-15", code="6", name="6", mode="A", st="filled", buy=10, qlu=False),  # 進行中不算
              SO("7", "B", "2026-12-10", "2026-12-11", 10.0), SO("8", "B", "2026-12-11", "2026-12-12", -20.0), SO("9", "B", "2026-12-11", "2026-12-12", 0.0)]
@@ -507,7 +508,7 @@ etf_sb = [bar(D(2026, 12, 9), 100, 100, 100, 100.0), bar(D(2026, 12, 11), 100, 1
 SB = m.build_scoreboard(dict(orders=sb_orders, start="2026-12-09", updated="2026-12-15"), {}, {}, etf_sb, now="t")
 GA = next(g for g in SB["groups"] if g["mode"] == "A"); GB = next(g for g in SB["groups"] if g["mode"] == "B")
 check("計分板 A 主數字只算確定買得到的（2 筆、平均 +0.50%）", GA["main"]["n"] == 2 and abs(GA["main"]["avg"] - 0.5) < 1e-9 and GA["main"]["win"] == 1)
-check("計分板 A 參考＝假設鎖漲停也買得到（4 筆，排除你記了沒成交的）", GA["ref"]["n"] == 4 and GA["locked"] == 1 and GA["unknown"] == 1 and GA["real_no"] == 1)
+check("計分板 A 參考＝假設鎖漲停也買得到（5 筆，排除你記了沒成交的；鎖漲停但記了有成交的另外列）", GA["ref"]["n"] == 5 and GA["locked"] == 1 and GA["real_yes_locked"] == 1 and GA["unknown"] == 1 and GA["real_no"] == 1)
 check("計分板 進行中的單不算", GA["open"] == 1)
 check("計分板 累積＝同日平分、逐日複利（+10%，再 -10% → -1%），最大回落 10%", GB["main"]["cum"] == -1.0 and GB["main"]["mdd"] == 10.0)
 check("計分板 同期 0050：選出日沒有K線時用前一天收盤、只到統計日（不用之後的價格）、回落用收盤算", GB["etf"]["start"] == "2026-12-09" and GB["etf"]["end"] == "2026-12-15" and GB["etf"]["ret"] == 4.5 and GB["etf"]["mdd"] == 10.0)

@@ -204,5 +204,9 @@ m.update_brake(led, D(2026, 12, 13))
 check("帳本裡的暫停也清掉（新機制之後還沒有 6 筆）", "多頭" not in led["pause"])
 m.PAUSE.clear(); m.STRAT = {}
 
+# 15) 保守估計：勝率一樣時樣本多的排前面；小樣本 100% 不會贏過大樣本 80%
+check("同勝率樣本多的保守估計較高", m.wilson_lb(79, 2156) > m.wilson_lb(79, 1184))
+check("10 筆全勝的保守估計低於 2000 筆 80%", m.wilson_lb(100, 10) < m.wilson_lb(80, 2000))
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

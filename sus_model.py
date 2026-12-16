@@ -2436,6 +2436,16 @@ def meta_adjust(old_meta, forward):
         m_["note"] = "最近預期和實際差距 %.0f 個百分點，門檻維持" % gap
     return m_
 
+def wilson_lb(win_pct, n, z=1.64):
+    """勝率的保守估計（Wilson 下界，約 95% 單邊）：樣本越少扣越多，避免小樣本碰巧勝率高被選中"""
+    if not n:
+        return 0.0
+    p = win_pct / 100.0
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    r = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return round((c - r) / d * 100, 1)
+
 def _opt_stats(rows, P):
     sel = [x for x in rows if x["sc"] >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]) and P["tp"] in x["r"]]
     n = len(sel)
@@ -2446,6 +2456,7 @@ def _opt_stats(rows, P):
 
 def optimize_strategy(samples, test_days, write=False):
     """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
+    排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
     門檻：挑選期 ≥OPT_MIN_N 筆、平均 ≥OPT_MIN_AVG%；驗證期（最近 OPT_VALID_DAYS 天）≥OPT_MIN_VN 筆、勝率 ≥OPT_MIN_VWIN%、平均 >0。
     現行參數仍過關時，新參數挑選期勝率要高 OPT_SWITCH 個百分點以上才換。沒有任何一組過關 → 這種盤不出手。"""
     import itertools
@@ -2485,13 +2496,13 @@ def optimize_strategy(samples, test_days, write=False):
         for P in combos:
             good, a, b = ok(P)
             if good:
-                cands.append((a["win"], a["avg"], P, a, b))
+                cands.append((wilson_lb(a["win"], a["n"]), a["avg"], P, a, b))
         cands.sort(key=lambda t: (t[0], t[1]), reverse=True)
         cur = dict(DEFAULT_POLICY, **((old.get("policy") or {}).get(st) or {}))
         cur_ok, ca, cb = ok(cur)
         if cands:
             best = cands[0]
-            if cur.get("on") and cur_ok and best[0] < ca["win"] + switch:
+            if cur.get("on") and cur_ok and best[0] < wilson_lb(ca["win"], ca["n"]) + switch:
                 chosen, a, b, why = dict(cur, on=True), ca, cb, "現行參數仍過關，新組合沒有明顯比較好，維持不變"
             else:
                 chosen, a, b, why = dict(best[2], on=True), best[3], best[4], "挑選期勝率最高且最近驗證過關"

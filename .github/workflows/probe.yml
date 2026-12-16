@@ -1,0 +1,29 @@
+name: 臨時資料探測
+on:
+  push:
+    branches: [claude/ecstatic-goodall-bicf3u]
+    paths: [.github/workflows/probe.yml]
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - shell: python
+        run: |
+          import json, urllib.request
+          U = ["https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL",
+               "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis",
+               "https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+               "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O",
+               "https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci",
+               "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_ci",
+               "https://openapi.twse.com.tw/v1/opendata/t187ap17_L",
+               "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap17_O"]
+          for u in U:
+              try:
+                  r = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=40)
+                  d = json.loads(r.read().decode("utf-8-sig"))
+                  x = next((y for y in d if "2330" in json.dumps(y, ensure_ascii=False) or "7769" in json.dumps(y, ensure_ascii=False) or "5274" in json.dumps(y, ensure_ascii=False)), d[0] if d else None)
+                  print("URL", u, "N=", len(d)); print("ROW", json.dumps(x, ensure_ascii=False))
+              except Exception as e:
+                  print("URL", u, "ERR", e)

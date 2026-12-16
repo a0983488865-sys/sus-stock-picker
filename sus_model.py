@@ -41,12 +41,12 @@ def tw_now():
     """台灣時間（不帶時區的 datetime），不受機器 TZ 設定影響"""
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=8)
 
-def http_json(url, tries=3, wait=1.0):
+def http_json(url, tries=3, wait=1.0, timeout=25):
     last = None
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json,*/*"})
-            with urllib.request.urlopen(req, timeout=25) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 raw = r.read()
             txt = raw.decode("utf-8-sig", errors="replace").strip()
             return json.loads(txt)
@@ -378,6 +378,7 @@ def indicators(bars, ath_prior):
     I["pct"] = (t["c"] / prev - 1) * 100 if prev else 0.0
     I["ma5"], I["ma20"], I["ma60"], I["ma240"] = ma(closes, 5), ma(closes, 20), ma(closes, 60), ma(closes, 240)
     I["ma60_prev"] = ma(closes[:-1], 60)
+    I["ret20"] = (t["c"] / closes[-21] - 1) * 100 if len(closes) > 20 and closes[-21] else None
     I["vol20"] = ma(vols[:-1], 20) or 0
     I["vol_ratio"] = (t["v"] / I["vol20"]) if I["vol20"] else 0
     # 漲停、跌停、連續
@@ -1737,12 +1738,153 @@ def core_html(M, led):
             "<p class='small'>%s建議配置是 70%% 0050 + 30%% 短線衛星，每季再平衡一次回到 7:3。</p></div>") % (
         fmt(p), fmt(m200), "up" if above else "dn", "偏多（200日線上）" if above else "轉弱（200日線下）", h(core), h(sat), h(foot))
 
+# ---------------------------------------------------------------- 長線觀察名單（基本面）
+# 資料：證交所／櫃買 OpenAPI 的月營收（t187ap05）、綜合損益表一般業（t187ap06_ci，今年累計到最新一季）、本益比（BWIBBU）。
+# 法人預估 EPS 抓不到，所以本益比用「過去四季」（官方）；上櫃讀不到官方本益比時用「今年累計 EPS 年化」代替並標註。
+FUND_URLS = dict(
+    rev=["https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"],
+    inc=["https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_ci"],
+    pe=["https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"])
+LONG_RULES = dict(cum_yoy=10.0, gm=20.0, om=8.0, pe_max=22.0, pe_full=18.0, ma60_over=15.0, ret20_max=20.0, min_val=2e7, top=30)
+ELEC_WORDS = ("半導體", "電腦", "光電", "通信", "電子", "資訊")
+REV_HIST_PATH = os.path.join(HERE, "data", "revenue_hist.json")
+
+def _code_of(r):
+    return str(pick(r, "公司代號", "SecuritiesCompanyCode", "Code") or "").strip()
+
+def fetch_fundamentals():
+    F = dict(rev={}, inc={}, pe={})
+    for kind, urls in FUND_URLS.items():
+        for u in urls:
+            try:
+                rows = http_json(u, tries=2, timeout=45) or []
+            except Exception as e:
+                log("⚠ 基本面資料讀取失敗 %s：%s" % (u.split("/")[-1], str(e)[:60])); continue
+            n = 0
+            for r in rows:
+                c = _code_of(r)
+                if not c:
+                    continue
+                if kind == "rev":
+                    rev, yoy, cum = num(r.get("營業收入-當月營收")), num(r.get("營業收入-去年同月增減(%)")), num(r.get("累計營業收入-前期比較增減(%)"))
+                    if rev is None:
+                        continue
+                    F["rev"][c] = dict(ym=str(r.get("資料年月", "")), rev=rev, yoy=yoy, cum=cum, ind=str(r.get("產業別", "")).strip(), name=str(r.get("公司名稱", "")).strip())
+                elif kind == "inc":
+                    rv, gp, op, eps = (num(r.get("營業收入")), num(r.get("營業毛利（毛損）淨額")) or num(r.get("營業毛利（毛損）")),
+                                       num(r.get("營業利益（損失）")), num(r.get("基本每股盈餘（元）")))
+                    q = int(num(pick(r, "季別", "Season")) or 0)
+                    if not rv or rv <= 0 or not q:
+                        continue
+                    F["inc"][c] = dict(y=str(pick(r, "年度", "Year")), q=q, gm=gp / rv * 100 if gp is not None else None,
+                                       om=op / rv * 100 if op is not None else None, op=op, eps=eps)
+                else:
+                    pe = num(pick(r, "PEratio", "PriceEarningRatio")); dy = num(pick(r, "DividendYield", "YieldRatio")); pb = num(pick(r, "PBratio", "PriceBookRatio"))
+                    F["pe"][c] = dict(pe=pe if pe and pe > 0 else None, dy=dy, pb=pb)
+                n += 1
+            log("基本面 %s：%d 檔" % (u.split("/")[-1], n))
+    return F
+
+def load_rev_hist():
+    try:
+        with open(REV_HIST_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def update_rev_hist(hist, rev):
+    """每檔記下各月的營收年增率（最多 15 個月），用來算「月營收連續年增幾個月」"""
+    for c, x in rev.items():
+        if x.get("yoy") is None or not x.get("ym"):
+            continue
+        d = hist.setdefault(c, {}); d[x["ym"]] = round(x["yoy"], 1)
+        for k in sorted(d)[:-15]:
+            del d[k]
+    return hist
+
+def _prev_ym(ym):
+    y, m = int(ym[:-2]), int(ym[-2:])
+    return "%d%02d" % ((y, m - 1) if m > 1 else (y - 1, 12))
+
+def yoy_streak(hist_c, ym):
+    """從最新月往回數，年增率 > 0 連續幾個月（中間缺資料就停）"""
+    n = 0
+    while ym in (hist_c or {}) and hist_c[ym] > 0:
+        n += 1; ym = _prev_ym(ym)
+    return n
+
+def long_screen(evals, F, hist, rules=LONG_RULES):
+    R_ = rules; out = []; nchk = 0
+    for e in evals:
+        c, I = e["code"], e["I"]
+        rv, ic, pe_ = F["rev"].get(c), F["inc"].get(c), F["pe"].get(c) or {}
+        if not rv or not ic:
+            continue
+        nchk += 1
+        price = I["c"]
+        pe = pe_.get("pe"); pe_est = False
+        if pe is None and ic.get("eps") and ic["eps"] > 0 and c not in F["pe"]:
+            pe = price / (ic["eps"] * 4 / ic["q"]); pe_est = True     # 上櫃讀不到官方本益比：今年累計 EPS 年化
+        val20 = (I.get("vol20") or 0) * price
+        over60 = (price / I["ma60"] - 1) * 100 if I.get("ma60") else None
+        ok = (ic.get("op") or 0) > 0 and (ic.get("eps") or 0) > 0 \
+            and ic.get("gm") is not None and ic["gm"] >= R_["gm"] and ic.get("om") is not None and ic["om"] >= R_["om"] \
+            and rv.get("cum") is not None and rv["cum"] >= R_["cum_yoy"] and (rv.get("yoy") or 0) > 0 \
+            and pe is not None and 0 < pe <= R_["pe_max"] \
+            and over60 is not None and over60 <= R_["ma60_over"] and (I.get("ret20") is None or I["ret20"] <= R_["ret20_max"]) \
+            and val20 >= R_["min_val"] and not e.get("disp")
+        if not ok:
+            continue
+        stk = yoy_streak(hist.get(c), rv["ym"])
+        score = (min(rv["cum"], 50) / 50 * 30 + (10 if stk >= 3 else 5)
+                 + min(ic["gm"], 60) / 60 * 15 + min(ic["om"], 30) / 30 * 15
+                 + max(0.0, min(30.0, 30 * (R_["pe_max"] - pe) / 10)))
+        out.append(dict(code=c, name=e["name"], ind=rv.get("ind", ""), elec=any(w in rv.get("ind", "") for w in ELEC_WORDS),
+                        c=price, pe=round(pe, 1), pe_est=pe_est, dy=pe_.get("dy"), yoy=round(rv["yoy"], 1), cum=round(rv["cum"], 1), ym=rv["ym"], stk=stk,
+                        gm=round(ic["gm"], 1), om=round(ic["om"], 1), eps=ic["eps"], q="%sQ%d" % (ic["y"], ic["q"]),
+                        over60=round(over60, 1), up240=bool(I.get("ma240") and price >= I["ma240"]),
+                        p18=round(price / pe * R_["pe_full"], 1), p22=round(price / pe * R_["pe_max"], 1), score=round(score)))
+    out.sort(key=lambda x: -x["score"])
+    return out[:R_["top"]], nchk
+
+def long_html(longs, nchk, F):
+    R_ = LONG_RULES; h = html.escape
+    ym = max([x["ym"] for x in F["rev"].values()] or [""])
+    P = ["<h2 id='long'>長線觀察名單（基本面篩選，每天更新）</h2><div class='card'>"]
+    P.append("<p class='small'>從 %d 檔有月營收和財報的股票中，篩出：<b>本業賺錢</b>（今年累計營業利益、EPS 都是正的）、<b>毛利率 ≥%d%%、營益率 ≥%d%%</b>、"
+             "<b>營收成長</b>（今年累計年增 ≥%d%%，最新一個月也年增）、<b>本益比 ≤%d 倍</b>、<b>不追高</b>（離季線不到 +%d%%、近 20 天漲幅不到 %d%%）、"
+             "每天成交至少 %d 千萬、不是處置股。依成長、獲利、便宜程度給分排序。最新月營收：%s 年 %s 月。</p>" % (
+                 nchk, R_["gm"], R_["om"], R_["cum_yoy"], R_["pe_max"], R_["ma60_over"], R_["ret20_max"], R_["min_val"] / 1e7,
+                 ym[:-2] or "-", ym[-2:] or "-"))
+    if not longs:
+        P.append("<p>今天沒有符合全部條件的股票。</p></div>"); return "".join(P)
+    P.append("<button id='lelec' type='button'>只看電子類</button>")
+    for x in longs:
+        band = "可分批買" if x["pe"] <= R_["pe_full"] else "只買半批"
+        P.append("<div class='lrow' data-e='%d' style='margin:8px 0;padding:8px 10px;border-radius:8px;background:#f6f7f9'>"
+                 "<div><b>%s %s</b> <span class='small'>%s</span><span style='float:right'><b>%d</b> 分</span></div>"
+                 "<div>收盤 %s（離季線 %+.0f%%%s）｜本益比 <b>%.1f</b>%s → %s</div>"
+                 "<div>營收年增：當月 %+.0f%%、今年累計 <b>%+.0f%%</b>%s</div>"
+                 "<div class='small'>毛利率 %.0f%%、營益率 %.0f%%（%s 累計）｜18 倍價 %s、22 倍價 %s</div></div>" % (
+                     1 if x["elec"] else 0, h(x["code"]), h(x["name"]), h(x["ind"]), x["score"],
+                     fmt(x["c"]), x["over60"], "" if x["up240"] else "，在年線下", x["pe"], "*" if x["pe_est"] else "", band,
+                     x["yoy"], x["cum"], ("（連 %d 個月年增）" % x["stk"]) if x["stk"] >= 2 else "",
+                     x["gm"], x["om"], h(x["q"]), fmt(x["p18"]), fmt(x["p22"])))
+    P.append("<p class='small'>本益比是用<b>過去四季</b>的 EPS 算的（標 * 的是上櫃讀不到官方本益比，用今年累計 EPS 年化估的）。你的規則看的是<b>預估</b>本益比："
+             "18 倍以下正常買、18～22 倍買半批、22 倍以上不買；預估 EPS 要看法人報告，每月 12 日的選股檢討會再查。"
+             "「18 倍價／22 倍價」是用過去四季 EPS 換算的價位，只供參考。「連 N 月年增」從 2026 年 12 月開始累積紀錄，之後才會越來越完整。"
+             "這是篩選清單，不是買進建議。</p></div>")
+    P.append("<script>(function(){var b=document.getElementById('lelec'),on=false;if(!b)return;b.addEventListener('click',function(){on=!on;"
+             "b.textContent=on?'顯示全部':'只看電子類';document.querySelectorAll('.lrow').forEach(function(r){r.style.display=(on&&r.dataset.e==='0')?'none':'';});});})();</script>")
+    return "".join(P)
+
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
     log("== 網站版：計算全市場 ==")
     side = ThreadPoolExecutor(max_workers=2)
     f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和當日行情同時抓
     f_hol = side.submit(load_holidays)
+    f_fund = side.submit(fetch_fundamentals)
     load_pause()
     snap, sdate = fetch_today()
     if not snap:
@@ -1886,7 +2028,18 @@ def run_site(outdir, workers=4):
         log("⚠ 配置通知失敗：%s" % ex)
     page = page.replace("<h2>大盤判斷</h2>", STALE_HTML.replace("__DATE__", d) + "<h2>大盤判斷</h2>", 1)
     page = page.replace("<h2>大盤判斷</h2>", "<div class='card'>⏰ 每個交易日 12:30 和 13:10 左右會更新<a href='intraday.html'>盤中尾盤版清單</a>，給 13:25 最後一盤買進用。<div id='intra_now' class='small'></div></div><script>(function(){function up(){fetch('intraday.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.json()).then(j=>{const el=document.getElementById('intra_now');if(!el)return;const esc=s=>String(s).replace(/[&<>\"']/g,c=>'&#'+c.charCodeAt(0)+';');const a=(j.picks||[]).map(x=>esc(x.code+' '+x.name)+(x.lock?'(鎖死)':'')).join('、'),b=(j.picks_r||[]).map(x=>esc(x.code+' '+x.name)).join('、');const tw=new Date(Date.now()+8*3600e3).toISOString().slice(0,10),today=j.date===tw;el.innerHTML='<div style=\"margin-top:6px;padding:8px;border-radius:8px;background:'+(today?'#e7f7ec':'#f3f4f6')+';font-size:16px\"><b>'+(today?'✅ 今天盤中版已更新：':'最新盤中版：')+esc(j.date)+' '+esc(j.time)+'</b>'+(j.late?'（太晚產生，不列入模擬單）':'')+'<br>尾盤候選：'+(a||'0 檔'+(document.body.innerHTML.indexOf('空頭')>=0?'（大盤空頭，模型本來就不買）':''))+(b?'<br>震盪減量：'+b:'')+'<br><a href=\"intraday.html\">看盤中版完整清單 →</a>'+'<div style=\"font-size:12px;color:#666\">下面的「每日清單」是收盤後才算（約 16:40 更新），盤中看到的是前一個交易日的，這是正常的。</div></div>';}).catch(()=>{});}up();setInterval(function(){if(!document.hidden)up();},120000);document.addEventListener('visibilitychange',function(){if(!document.hidden)up();});})();</script>" + RERUN_HTML + "<h2>大盤判斷</h2>", 1)
-    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + ptxt + "<h2>模型怎麼選股", 1)
+    longs, lhtml = [], ""
+    try:
+        F = f_fund.result()
+        hist = update_rev_hist(load_rev_hist(), F["rev"])
+        with open(os.path.join(outdir, "revenue_hist.json"), "w", encoding="utf-8") as f:
+            json.dump(hist, f, ensure_ascii=False, separators=(",", ":"))
+        longs, nchk = long_screen(evals, F, hist)
+        lhtml = long_html(longs, nchk, F)
+        log("長線觀察名單：檢查 %d 檔、入選 %d 檔：%s" % (nchk, len(longs), "、".join("%s %s" % (x["code"], x["name"]) for x in longs[:10])))
+    except Exception as ex:
+        log("⚠ 長線觀察名單失敗：%s %s" % (type(ex).__name__, str(ex)[:80]))
+    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + lhtml + ptxt + "<h2>模型怎麼選股", 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
     page = page.replace("</body>", fresh_js("market.json") + "</body>", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
@@ -1894,7 +2047,7 @@ def run_site(outdir, workers=4):
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
         json.dump(dict(date=d, market=dict(state=M.get("state"), advice=M.get("advice")),
                        core=dict(p=CORE_STATE.get("p"), m200=CORE_STATE.get("m200")),   # 0050 收盤與 200 日線（給「我的投資組合」的核心部位用）
-                       stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
+                       long=longs, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))
     log("網站已輸出到 %s" % outdir)
 
 # ---------------------------------------------------------------- 產業分類（族群）

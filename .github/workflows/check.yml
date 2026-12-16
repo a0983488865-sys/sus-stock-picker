@@ -39,9 +39,9 @@ jobs:
                   g = re.search(r"var G='(\d+)'", body); info.append("/%s 版本=%s" % (f, g and g.group(1)))
                   m = re.search(r"<h1>([^<]*)", body); info.append("/%s 標題=%s" % (f, m and m.group(1)))
                   if f == "":
-                      for k in ("本週機制", "我的投資組合"):
+                      for k in ("本週機制", "我的投資組合", "長線觀察名單"):
                           if k not in body: bad.append("首頁沒有「%s」" % k)
-                      info.append("首頁區塊：本週機制=%s 我的投資組合=%s" % ("本週機制" in body, "我的投資組合" in body))
+                      info.append("首頁區塊：本週機制=%s 我的投資組合=%s 長線觀察名單=%s" % ("本週機制" in body, "我的投資組合" in body, "長線觀察名單" in body))
               if f == "data.json":
                   d = json.loads(body); n = len(d.get("stocks", []))
                   info.append("清單日期=%s 檔數=%d 大盤=%s" % (d.get("date"), n, d.get("market", {}).get("state")))

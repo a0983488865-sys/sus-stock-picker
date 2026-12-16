@@ -235,5 +235,31 @@ logs.clear(); m.notify_lines({"state": "多頭"}, [], [], D(2026, 12, 16), "13:0
 check("沒有候選 → 不通知", logs and logs[0].startswith("NOTIFY_NONE"))
 m.log = lambda *a, **k: None; m.STRAT = {}
 
+# 長線觀察名單：月營收、毛利率、本益比、不追高都要符合
+def LI(c, ma60, ret20=5.0, vol20=1e6, ma240=None):
+    return dict(c=c, ma60=ma60, ret20=ret20, vol20=vol20, ma240=ma240)
+evs = [dict(code="A1", name="好公司", I=LI(100, 95), disp=False),
+       dict(code="A2", name="太貴", I=LI(100, 95), disp=False),
+       dict(code="A3", name="追高", I=LI(130, 100), disp=False),
+       dict(code="A4", name="虧損", I=LI(100, 95), disp=False),
+       dict(code="A5", name="上櫃無本益比", I=LI(50, 48), disp=False)]
+rv = lambda yoy, cum: dict(ym="11511", rev=1, yoy=yoy, cum=cum, ind="半導體業", name="")
+F = dict(rev={k: rv(20, 30) for k in ("A1", "A2", "A3", "A4", "A5")},
+         inc={"A1": dict(y="115", q=3, gm=45, om=20, op=1, eps=6), "A2": dict(y="115", q=3, gm=45, om=20, op=1, eps=3),
+              "A3": dict(y="115", q=3, gm=45, om=20, op=1, eps=6), "A4": dict(y="115", q=3, gm=45, om=-5, op=-1, eps=-1),
+              "A5": dict(y="115", q=3, gm=40, om=15, op=1, eps=3)},
+         pe={"A1": dict(pe=15, dy=3, pb=2), "A2": dict(pe=30, dy=1, pb=5), "A3": dict(pe=15, dy=3, pb=2), "A4": dict(pe=None, dy=0, pb=1)})
+hist = m.update_rev_hist({"A1": {"11509": 5.0, "11510": 8.0}}, F["rev"])
+L_, nchk = m.long_screen(evs, F, hist)
+codes = [x["code"] for x in L_]
+check("長線名單：好公司入選、太貴／追高／虧損剔除", "A1" in codes and not {"A2", "A3", "A4"} & set(codes) and nchk == 5)
+a5 = next((x for x in L_ if x["code"] == "A5"), None)
+check("上櫃讀不到官方本益比 → 用今年 EPS 年化（50÷4 = 12.5 倍）並標註", a5 and a5["pe"] == 12.5 and a5["pe_est"])
+a1 = next(x for x in L_ if x["code"] == "A1")
+check("月營收連續年增 3 個月（9、10、11 月）", a1["stk"] == 3 and m.yoy_streak({"11511": 3, "11509": 2}, "11511") == 1)
+check("18 倍價＝收盤÷本益比×18", a1["p18"] == 120.0)
+html_ = m.long_html(L_, nchk, F)
+check("長線名單網頁有表格和只看電子", "長線觀察名單" in html_ and "lelec" in html_ and "好公司" in html_)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

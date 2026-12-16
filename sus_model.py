@@ -1498,7 +1498,7 @@ HOLD_HTML = """
 <div style='display:flex;gap:6px;flex-wrap:wrap;align-items:end'>
 <label>代號<br><input id='hc' inputmode='text' autocapitalize='characters' autocomplete='off' autocorrect='off' spellcheck='false' placeholder='例 2330、00632R' style='width:130px'></label>
 <label>買進價<br><input id='hp' inputmode='decimal' style='width:90px'></label>
-<label>股數<br><input id='hq' inputmode='numeric' style='width:90px' placeholder='1000=1張'></label>
+<label>股數<br><input id='hq' type='number' inputmode='numeric' min='1' placeholder='實際股數，例 400' style='width:130px'></label>
 <label>類型<br><select id='hk' style='font-size:16px;padding:5px'><option value='short'>短線（書中規則）</option><option value='long'>長期（本益比規則）</option><option value='core'>0050 核心</option><option value='hedge'>避險（反向 ETF）</option></select></label>
 <label>預估 EPS<br><input id='he' inputmode='decimal' style='width:90px' placeholder='長期才填'></label>
 <button id='hadd'>加入</button></div>
@@ -1594,9 +1594,9 @@ function render(){
   box.innerHTML=sum+'<div class="grid">'+rows.map(x=>x.html).join('')+'</div>';
 }
 document.getElementById('hadd').addEventListener('click',()=>{
-  const c=document.getElementById('hc').value.trim().toUpperCase().replace(/\s+/g,''), p=parseFloat(document.getElementById('hp').value), q=parseInt(document.getElementById('hq').value||'1000');
+  const c=document.getElementById('hc').value.trim().toUpperCase().replace(/\s+/g,''), p=parseFloat(document.getElementById('hp').value), q=parseInt(document.getElementById('hq').value||'0');
   const k=document.getElementById('hk').value, eps=parseFloat(document.getElementById('he').value);
-  if(!c||!(p>0)){alertBox('請輸入代號和買進價');return}
+  if(!c||!(p>0)||!(q>0)){alertBox('請輸入代號、買進價和股數（零股填實際股數，例如 400；1 張填 1000）');return}
   const o={code:c,p:p,q:q,k:(c==='0050'?'core':(/^00\d+R$/.test(c)?'hedge':k)),t:new Date().toLocaleDateString()}; if(eps>0) o.eps=eps;
   H.push(o); save(); render();
   ['hc','hp','hq','he'].forEach(x=>document.getElementById(x).value='');

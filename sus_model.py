@@ -2060,7 +2060,7 @@ def turn_alert(M, H, sdate):
     T = dict(date=d, margin=None, m_hi=None, m_dd=None, t20=None, t20_hi=None, tr=None,
              taiex=M.get("taiex"), ma20=M.get("taiex_ma20"), above20=None, washed=False, on=False)
     if mg:
-        T["margin"] = mg[-1][1]; T["m_hi"] = max(v for _, v in mg)
+        T["margin"] = mg[-1][1]; T["m_date"] = mg[-1][0]; T["m_hi"] = max(v for _, v in mg)
         T["m_dd"] = round((T["margin"] / T["m_hi"] - 1) * 100, 1) if T["m_hi"] else None
     tv = [v for k, v in sorted(H.get("turnover", {}).items()) if k <= d]
     if len(tv) >= 20:
@@ -2087,7 +2087,7 @@ def turn_html(T, state):
         head = "<b>轉多預警：未成立</b>。"
     rows = [
         (ck(T.get("washed")), "融資比一年高點少 %d%% 以上" % -TURN_MARGIN_DD,
-         ("現在 %s 億，一年高點 %s 億（%s%%）" % (format(round(T["margin"]), ","), format(round(T["m_hi"]), ","), "%+.1f" % T["m_dd"])) if T.get("m_dd") is not None else "資料不足"),
+         ("%s 融資 %s 億，一年高點 %s 億（%s%%）；證交所晚上才公布當天融資，傍晚看到的多半是前一個交易日" % (T.get("m_date", "")[5:].replace("-", "/"), format(round(T["margin"]), ","), format(round(T["m_hi"]), ","), "%+.1f" % T["m_dd"])) if T.get("m_dd") is not None else "資料不足"),
         (ck(T.get("above20")), "加權指數站回月線",
          ("指數 %s，月線 %s（%s）" % (format(round(T["taiex"]), ","), format(round(T["ma20"]), ","), "%+.1f%%" % ((T["taiex"] / T["ma20"] - 1) * 100))) if T.get("taiex") and T.get("ma20") else "資料不足"),
         (ck(T["tr"] <= TURN_VOL_SHRINK) if T.get("tr") is not None else "—", "參考：成交量縮到一年高峰 %d 成以下" % round(TURN_VOL_SHRINK * 10),

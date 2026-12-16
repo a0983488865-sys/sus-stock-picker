@@ -302,18 +302,30 @@ def _fk(u, tries=3, wait=1.0, timeout=25):
 m.http_json = _fk
 _H = m.fetch_market_hist(D(2026, 12, 16), dict(margin={"2025-01-01": 1.0}, turnover={}))
 check("融資餘額 4,100 億、成交金額 6,500 億、舊資料清掉、網址正確", _H["margin"] == {"2026-12-16": 4100.0} and _H["turnover"] == {"2026-12-16": 6500.0} and _u[1].endswith("date=20261201&response=json"))
-# 轉多預警：融資比一年高點少 15% 以上＋站回月線才成立
+# 轉多預警（第二版）：月線下至少 20 個交易日後站回月線才成立；融資只當參考
 H_ = dict(margin={"2026-03-06": 6000.0, "2026-10-02": 6400.0, "2026-12-15": 4180.0},
           turnover={(D(2026, 1, 1) + datetime.timedelta(days=k)).isoformat(): (14000.0 if k < 200 else 6000.0) for k in range(349)})
-T_ = m.turn_alert(dict(taiex=36102, taiex_ma20=39024), H_, D(2026, 12, 15))
-check("轉多預警：融資 -35% 洗清但沒站回月線 → 準備中、未成立", T_["washed"] and not T_["on"] and abs(T_["m_dd"] + 34.7) < 0.2)
+up40 = [100.0 + k for k in range(40)]                       # 一路漲：都在月線上
+def down_then(nd, tail):
+    """先漲 40 天，再跌 nd 天（收在月線下），最後接 tail"""
+    return up40 + [up40[-1] - 3 * (k + 1) for k in range(nd)] + tail
+cl25 = down_then(25, [])
+check("轉多預警：連續月線下天數算對（跌 25 天，前 2 天還在月線上 → 23 天）", m.below_above_runs(cl25) == (0, 23))
+cl25u = down_then(25, [200.0, 201.0])
+check("轉多預警：站回 2 天、之前月線下 23 天", m.below_above_runs(cl25u) == (2, 23))
+T_ = m.turn_alert(dict(taiex=cl25[-1], taiex_ma20=sum(cl25[-20:]) / 20, taiex_closes=cl25), H_, D(2026, 12, 15))
+check("轉多預警：月線下 25 天、還沒站回 → 準備中、未成立；融資照算", not T_["on"] and T_["below_run"] == 23 and abs(T_["m_dd"] + 34.7) < 0.2 and T_["washed"])
+check("轉多預警卡片：準備中只差站回月線、融資只列參考", "只差站回月線" in m.turn_html(T_, "空頭") and "參考：融資" in m.turn_html(T_, "空頭"))
 check("轉多預警：量縮比例算得出來", T_["tr"] is not None and T_["tr"] < 0.7)
-check("轉多預警卡片顯示只差站回月線", "只差指數站回月線" in m.turn_html(T_, "空頭"))
-T_ = m.turn_alert(dict(taiex=39500, taiex_ma20=39024), H_, D(2026, 12, 15))
-check("轉多預警：站回月線 → 成立", T_["on"] and "轉多預警成立" in m.turn_html(T_, "震盪"))
-H2 = dict(margin={"2026-10-02": 6400.0, "2026-12-15": 6000.0}, turnover={})
-check("轉多預警：融資只少 6% 不成立", not m.turn_alert(dict(taiex=39500, taiex_ma20=39024), H2, D(2026, 12, 15))["on"])
+T_ = m.turn_alert(dict(taiex=cl25u[-1], taiex_ma20=sum(cl25u[-20:]) / 20, taiex_closes=cl25u), H_, D(2026, 12, 15))
+check("轉多預警：月線下 25 天後站回 → 成立", T_["on"] and "轉多預警成立" in m.turn_html(T_, "震盪"))
+cl10u = down_then(10, [200.0])
+T_ = m.turn_alert(dict(taiex=cl10u[-1], taiex_ma20=sum(cl10u[-20:]) / 20, taiex_closes=cl10u), H_, D(2026, 12, 15))
+check("轉多預警：月線下只有 10 天就站回 → 不成立（融資洗清也一樣）", not T_["on"] and T_["washed"])
+T_ = m.turn_alert(dict(taiex=cl25u[-1], taiex_ma20=sum(cl25u[-20:]) / 20, taiex_closes=cl25u), dict(margin={"2026-10-02": 6400.0, "2026-12-15": 6300.0}, turnover={}), D(2026, 12, 15))
+check("轉多預警：融資沒洗清也成立（融資只當參考）", T_["on"] and not T_["washed"])
 check("轉多預警：一年前的融資高點不算", not m.turn_alert(dict(taiex=39500, taiex_ma20=39024), dict(margin={"2025-06-01": 9000.0, "2026-12-15": 6000.0}, turnover={}), D(2026, 12, 15))["washed"])
+check("轉多預警：沒有指數歷史就不成立", not m.turn_alert(dict(taiex=39500, taiex_ma20=39024), H_, D(2026, 12, 15))["on"])
 # T 組：預警成立且非多頭 → 照多頭濾網記收漲停股，隔天結算
 m.STRAT = dict(policy={"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04)})
 def EV(code, sc, lu=True, streak=1, h=110, l=101, c=110):

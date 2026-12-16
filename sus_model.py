@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-蘇松平短線選股模型 v1
-- 依「蘇松平選股術」書中規則，自動抓台股公開免費資料，產出每日候選股清單，並可查詢單一股票。
+小誠誠短線選股模型 v1
+- 依短線選股規則，自動抓台股公開免費資料，產出每日候選股清單，並可查詢單一股票。
 - 只用 Python 標準函式庫，不需安裝套件。
 用法：
   python sus_model.py              產生今日清單（報告存成 HTML 並自動打開）
@@ -939,7 +939,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
     h = html.escape
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     P = ['<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>%s</title><style>%s</style></head><body><div class="wrap">' % (h(title), CSS)]
-    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜小誠誠短線選股模型 %s（依蘇松平選股術規則）｜僅供參考，不是投資建議</div><!--NAV-->" % (h(title), now, VERSION))
+    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜小誠誠短線選股模型 %s｜僅供參考，不是投資建議</div><!--NAV-->" % (h(title), now, VERSION))
     if M:
         st = M.get("state", "-")
         P.append("<h2>大盤判斷</h2><div class='card'><div class='mk'>")
@@ -1043,7 +1043,7 @@ def save_and_open(name, content):
     return path
 
 def run_daily(max_n=220):
-    log("== 蘇松平選股模型 %s：產生今日清單 ==" % VERSION)
+    log("== 小誠誠短線選股模型 %s：產生今日清單 ==" % VERSION)
     load_holidays()
     snap, sdate = fetch_today()
     if not snap:
@@ -1102,7 +1102,7 @@ def run_daily(max_n=220):
         pass
 
 def run_query(codes):
-    log("== 蘇松平選股模型 %s：查詢 %s ==" % (VERSION, " ".join(codes)))
+    log("== 小誠誠短線選股模型 %s：查詢 %s ==" % (VERSION, " ".join(codes)))
     load_holidays()
     snap, sdate = fetch_today()
     disp = fetch_disposal()
@@ -2332,6 +2332,8 @@ def keep_pages_files(outdir, names):
             req = urllib.request.Request(PAGES_URL + n, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=25) as r:
                 data = r.read()
+            if n.endswith(".html"):  # 舊版頁面拿掉作者姓名（12/16 使用者要求）
+                data = re.sub("（依[^）]{0,12}選股術規則）".encode("utf-8"), b"", data)
             with open(os.path.join(outdir, n), "wb") as f:
                 f.write(data)
         except Exception as e:

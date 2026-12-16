@@ -35,6 +35,7 @@ jobs:
               if st != 200: bad.append("/%s 打不開(%s)" % (f, st)); continue
               if f in ("", "intraday.html"):
                   if "重跑清單" not in body: bad.append("/%s 沒有重跑按鍵" % f)
+                  if "\u677e\u5e73" in body: bad.append("/%s 還有作者姓名" % f)
                   if "cache:'no-store'" not in body: bad.append("/%s 沒有防快取" % f)
                   g = re.search(r"var G='(\d+)'", body); info.append("/%s 版本=%s" % (f, g and g.group(1)))
                   m = re.search(r"<h1>([^<]*)", body); info.append("/%s 標題=%s" % (f, m and m.group(1)))

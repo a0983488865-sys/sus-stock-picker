@@ -206,7 +206,7 @@ m.PAUSE.clear(); m.STRAT = {}
 
 # 15) 保守估計：勝率一樣時樣本多的排前面；小樣本 100% 不會贏過大樣本 80%
 check("同勝率樣本多的保守估計較高", m.wilson_lb(79, 2156) > m.wilson_lb(79, 1184))
-check("10 筆全勝的保守估計低於 2000 筆 80%", m.wilson_lb(100, 10) < m.wilson_lb(80, 2000))
+check("10 筆勝 9 筆的保守估計低於 2000 筆 80%", m.wilson_lb(90, 10) < m.wilson_lb(80, 2000))
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

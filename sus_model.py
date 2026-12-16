@@ -846,6 +846,24 @@ ul{margin:4px 0 4px 18px;padding:0}li{margin:2px 0}
 .warn{color:#9a5b00}.ex{color:#0a6b2f}
 input{font-size:16px;padding:6px 8px;width:140px}button{font-size:15px;padding:6px 12px}
 .small{font-size:12px;color:#778}
+.nav{position:sticky;top:0;z-index:5;display:flex;gap:6px;overflow-x:auto;padding:8px 0;margin:6px 0 0;background:#f6f7f9;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.nav::-webkit-scrollbar{display:none}
+.nav a{flex:none;padding:7px 13px;border-radius:18px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.12);color:#1d2330;text-decoration:none;font-size:14px}
+h2[id]{scroll-margin-top:56px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:10px;margin:10px 0}
+.sc{background:#fff;border-radius:10px;padding:10px 12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.sc .hd{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.sc .px{margin:3px 0 4px}
+.sc .buy{margin-top:6px;padding-top:6px;border-top:1px dashed #e3e6ea;font-size:14px}
+.sc .score{font-weight:700;white-space:nowrap}
+.lst>div{display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid #eceef2}
+.lst>div>span:last-child{text-align:right;white-space:nowrap}
+@media (max-width:600px){
+ body{font-size:16px}.wrap{padding:12px}h1{font-size:20px}h2{font-size:18px;margin:20px 0 8px}
+ .card{padding:12px}.mk{gap:10px}.mk div{min-width:calc(50% - 10px)}.big{font-size:20px}
+ .small{font-size:13px}button{min-height:40px}table{font-size:13px}th,td{padding:5px 6px}
+ .grid{grid-template-columns:1fr}
+}
 """
 
 REGIME = {
@@ -910,7 +928,7 @@ def render(title, M, evals, extra_note="", mode="daily"):
     h = html.escape
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     P = ['<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><title>%s</title><style>%s</style></head><body><div class="wrap">' % (h(title), CSS)]
-    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜小誠誠短線選股模型 %s（依蘇松平選股術規則）｜僅供參考，不是投資建議</div>" % (h(title), now, VERSION))
+    P.append("<h1>%s</h1><div class='sub'>產生時間 %s｜小誠誠短線選股模型 %s（依蘇松平選股術規則）｜僅供參考，不是投資建議</div><!--NAV-->" % (h(title), now, VERSION))
     if M:
         st = M.get("state", "-")
         P.append("<h2>大盤判斷</h2><div class='card'><div class='mk'>")
@@ -943,12 +961,15 @@ def render(title, M, evals, extra_note="", mode="daily"):
         if not g or (mode == "daily" and key == "不符合"):
             continue
         g.sort(key=lambda e: -e["score"])
-        P.append("<h2>%s（%d 檔）</h2>" % (label, len(g)))
+        P.append("<h2 id='g%d'>%s（%d 檔）</h2>" % ([k for k, _ in groups].index(key), label, len(g)))
         nout = sum(1 for e in g if e.get("pre_out"))
         if nout:
             P.append("<p class='small'>每日清單原本只列「初選」內的股票（今天漲 5%% 以上、或成交值前 60、或處置股，而且成交量 300 張以上）。"
                      "全市場評分達「%s」共 %d 檔，其中 %d 檔在初選內、%d 檔不在初選內；不在初選的已標「不在初選」並寫出原因，差異是初選條件造成的。</p>" % (key, len(g), len(g) - nout, nout))
-        P.append("<table><tr><th>代號</th><th>名稱</th><th>收盤</th><th>漲跌</th><th>分數</th><th>重點</th><th>明天買點／停損</th></tr>")
+        fold = key in ("避開", "不符合") and mode == "daily"
+        if fold:
+            P.append("<details><summary>展開 %d 檔</summary>" % len(g))
+        P.append("<div class='grid'>")
         for e in g:
             I = e["I"]
             tags = [t for _, t in e["reasons"]][:4]
@@ -957,17 +978,22 @@ def render(title, M, evals, extra_note="", mode="daily"):
             if e["warns"]: key_txt += "".join("<span class='tag t-watch'>%s</span>" % h(t.split("：")[0].split("（")[0]) for t in e["warns"][:2])
             if e.get("pre_out"): key_txt = "<span class='tag t-watch'>不在初選：%s</span>" % h(e["pre_out"]) + key_txt
             first_buy = h(e["buy"][0]) if e["buy"] else ""
-            P.append("<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s<details><summary>完整判斷</summary>%s</details></td><td>%s<br><span class='small'>%s</span></td></tr>" % (
-                h(e["code"]), h(e["name"]), fmt(I["c"]), pct_html(I["pct"]), e["score"], key_txt, detail_html(e), first_buy,
-                h(e["stop"][0]) if e["verdict"] != "避開" else ""))
-        P.append("</table>")
+            P.append("<div class='sc'><div class='hd'><span><b style='font-size:17px'>%s %s</b></span><span class='score'>%d 分</span></div>"
+                     "<div class='px'>收盤 <b>%s</b>　%s</div><div>%s</div>"
+                     "<div class='buy'>%s%s</div><details><summary>完整判斷</summary>%s</details></div>" % (
+                h(e["code"]), h(e["name"]), e["score"], fmt(I["c"]), pct_html(I["pct"]), key_txt,
+                ("<b>明天買點：</b>" + first_buy) if first_buy else "",
+                ("<br><span class='small'>%s</span>" % h(e["stop"][0])) if e["verdict"] != "避開" and e["stop"] else "", detail_html(e)))
+        P.append("</div>")
+        if fold:
+            P.append("</details>")
     P.append(RULES_HTML)
-    P.append("<h2>執行紀錄</h2><div class='card small'>%s</div>" % "<br>".join(h(x) for x in LOG[-40:]))
+    P.append("<h2>執行紀錄</h2><div class='card small'><details><summary>展開（給檢查用）</summary>%s</details></div>" % "<br>".join(h(x) for x in LOG[-40:]))
     P.append("</div></body></html>")
     return "".join(P)
 
 RULES_HTML = """
-<h2>模型怎麼選股（書中規則對照）</h2><div class='card'>
+<h2>模型怎麼選股（書中規則對照）</h2><div class='card'><details><summary>展開看完整規則和研究結果</summary>
 <b>第一步 看大盤</b>：用 4 大權值股（台積電、聯發科、鴻海、廣達）平均漲跌當大盤基準，加上加權指數是否在月線、季線之上、漲停跌停家數，分成多頭／震盪／空頭。空頭只賣不買、持股降到 1/10；震盪買一檔賣一檔。<br>
 <b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
 <b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（接近高點或近 20 天漲停 2 次以上，且沒有跌不停、距一年高點 30% 以內；連續處置 +5）、處置股明天出關 +10、後天出關 +6；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
@@ -977,7 +1003,7 @@ RULES_HTML = """
 <b>賣點</b>：成本 −10% 停損；+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）；整數關卡前先賣；高點回落 11% 賣 8 成；跌停必賣；連續漲停打開要賣。<br><br>
 <b>⚠ 以下幾段是 2026-12-09 的一次性研究數字，不會隨回測自動更新，而且回測只含現存股票、勝率可能高估。</b><br><b>短線還是波段（已驗證）</b>：我回測了 4 種波段策略（趨勢跟隨站上季線、箱型突破口字法、動能輪動、強勢股抱牢用書中出場），在 240 天裡都不如短線尾盤隔日沖：波段勝率只有 25%~44%，平均每天報酬 0.04%~0.23%，短線多頭時每筆 +3%。所以模型以短線為主，依大盤狀態顯示「現在適合」的做法。<br><b>美股（已驗證）</b>：前一晚費城半導體指數跌超過 3% 時，盤中尾盤版會提醒減量（回測勝率降到約 65%、隔天跌停機率約 8%）。「持有那晚美股大跌就開盤先賣」「大漲就多抱一天」回測都沒有比較好，所以沒採用。<br><b>族群比價（已驗證）</b>：每檔候選會顯示所屬族群今天的平均漲幅、同族群漲停股。240 天回測：族群同步走強（平均漲 2% 以上）的候選，尾盤買勝率約 76%；族群下跌時約 68%，所以族群只當參考、不當門檻。書中「同族群一檔漲停、隔天買沒漲的落後股」我也用 240 天、14 萬筆資料測過：扣掉手續費和稅後平均是虧損（相關性最高的配對也只是打平），所以<b>沒有</b>放進買進訊號。<br><b>以下書中規則目前無法自動判斷，要自己看</b>：外資買超與目標價、融券最後回補日（軋空）、生活時事聯想概念股、現金增資／減資／除權息日程、新股申購、周轉率（需要股本資料，暫用成交量倍數代替）、你自己的庫存損益與帳戶淨值（加碼或減碼要看你的帳戶）。<br>
 <b>我自己推定的數字</b>（書沒寫明確門檻）：「漲不停」= 近10日漲 ≥20% 且在 5 日線上，或近 5 日至少 4 天收紅且累漲 ≥10%；「左邊有山」= 半年到一年內有高於現價 2% 以上的前高；「差一點」= 距前高 3% 內；爆量 = 20 日均量 2 倍；分數門檻 45/20。
-</div>
+</details></div>
 """
 
 # ---------------------------------------------------------------- 主流程
@@ -1336,14 +1362,25 @@ def paper_html(led):
     h = html.escape
     S = led.get("summary", {})
     rule = ("隔天開盤市價買" if PAPER_BUY_DISC == 0 else "隔天掛平盤下 %.0f%% 買（沒跌到就不成交）" % (PAPER_BUY_DISC * 100))
-    P = ["<h2>模擬單（自動記錄，不是真的下單）</h2><div class='card'>"]
-    P.append("<p>規則：每天的「買進候選」%s，第二天漲到 +%d%% 就賣，沒漲到就收盤賣（隔日沖）。報酬已扣手續費與證交稅約 0.585%%。從 %s 開始累積。</p>" % (
-        rule, round(PAPER_TP * 100), h(str(led.get("start", "")))))
+    P = ["<h2 id='paper'>模擬單（自動記錄，不是真的下單）</h2><div class='card'>"]
+    SA, SR, SC, SS = led.get("summaryA", {}) or {}, led.get("summaryAR") or {}, led.get("summaryC", {}) or {}, led.get("summaryS") or {}
+    tps = "、".join("%s +%d%%" % (st, round(policy(st)["tp"] * 100)) for st in ("多頭", "震盪") if policy(st)["on"]) or "目前不出手"
+    P.append("<p class='small'>每組都是同金額、已扣手續費和稅。隔天停利照「本週機制」（現在 %s；12/16 以前是 +6%%）。從 %s 開始累積。</p>" % (h(tps), h(str(led.get("start", "")))))
+    P.append("<div class='lst'>")
+    for lab, G in (("A 尾盤版", SA), ("A 震盪減量", SR), ("B 收盤後版", S), ("C 波段試跑", SC), ("S 做空試跑", SS)):
+        if G.get("n"):
+            P.append("<div><span><b>%s</b><br><span class='small'>%d 筆、勝率 %.0f%%</span></span><span>平均 <b>%s</b>%s</span></div>" % (
+                lab, G["n"], G["win"] * 100 / G["n"], pct_html(G["avg"]), ("<br><span class='small'>累積 %+.1f%%</span>" % G["tot"]) if G.get("tot") is not None else ""))
+        else:
+            P.append("<div><span><b>%s</b></span><span class='small'>還沒有結算</span></div>" % lab)
+    P.append("</div>")
     E = led.get("etf")
     if E:
-        P.append("<p><b>對照組 0050</b>：同期間（%s 到 %s）買進持有 0050 的報酬 %s。下面 A/B/C 的「累積」是每筆同金額的報酬加總，若長期跑輸 0050，代表不如直接買 0050。</p>" % (h(E["start"]), h(E["d1"]), pct_html(E["ret"])))
+        P.append("<p><b>對照 0050</b>：同期間（%s 到 %s）買進持有 0050 是 %s。上面的「累積」長期跑輸 0050，就不如直接買 0050。</p>" % (h(E["start"]), h(E["d1"]), pct_html(E["ret"])))
+    P.append("<details><summary>各組怎麼算、鎖死單分開統計</summary>")
+    P.append("<p><b>B 收盤後版</b>規則：每天的「買進候選」%s，第二天漲到停利價就賣，沒漲到就收盤賣（隔日沖）。報酬已扣手續費與證交稅約 0.585%%。</p>" % rule)
     SA = led.get("summaryA", {})
-    P.append("<p><b>A 尾盤版</b>：中午清單選出的股票，以當天收盤價買（模擬 13:25 最後一盤買進），隔天漲到 +%d%% 賣，沒漲到收盤賣。</p>" % round(PAPER_TP * 100))
+    P.append("<p><b>A 尾盤版</b>：中午清單選出的股票，以當天收盤價買（模擬 13:25 最後一盤買進），隔天漲到停利價賣，沒漲到收盤賣。</p>")
     if SA.get("n"):
         P.append("<div class='mk'><div>A 已結算<br><span class='big'>%d 筆</span></div><div>A 勝率<br><span class='big'>%.0f%%</span></div><div>A 平均每筆<br><span class='big'>%s</span></div><div>A 累積<br><span class='big'>%s</span></div></div>" % (
             SA["n"], SA["win"] * 100 / SA["n"], pct_html(SA["avg"]), pct_html(SA["tot"])))
@@ -1377,25 +1414,27 @@ def paper_html(led):
     P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本約 0.67%%。"
              "回測 240 天的空頭日：勝率 72%%、平均每筆 +2.9%%、隔天軋空（漲停）6%%；但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>" % (
         round(PAPER_TP * 100), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
+    P.append("</details>")
     pend = [o for o in led["orders"] if o["st"] in ("pending", "filled")]
     if pend:
-        P.append("<b>進行中</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>狀態</th><th>掛價/買價</th></tr>")
+        P.append("<details%s><summary><b>進行中（%d 筆）</b></summary><div class='lst'>" % (" open" if len(pend) <= 8 else "", len(pend)))
         for o in pend[-40:]:
             md = o.get("mode", "B")
             st = md + " " + ("等明天買進" if o["st"] == "pending" else ("已買進，抱滿 20 天賣" if md == "C" else ("已放空，明天回補" if md == "S" else "已買進，明天賣")))
             px = fmt(o.get("sell") if md == "S" else o.get("buy")) if o["st"] == "filled" else ("開盤市價" if o.get("lim") is None else fmt(o["lim"]))
-            P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"]), st, px))
-        P.append("</table>")
-    done = [o for o in led["orders"] if o["st"] in ("closed", "unfilled")]
+            P.append("<div><span><b>%s %s</b><br><span class='small'>%s 選出｜%s</span></span><span>%s</span></div>" % (h(o["code"]), h(o["name"]), h(o["d0"][5:]), st, px))
+        P.append("</div></details>")
+    done = [o for o in led["orders"] if o["st"] in ("closed", "unfilled")][::-1]
+    def row(o):
+        if o["st"] == "unfilled":
+            return "<div><span><b>%s %s</b><br><span class='small'>%s %s 選出｜%s</span></span><span class='small'>未成交</span></div>" % (
+                h(o["code"]), h(o["name"]), h(o.get("mode", "B")), h(o["d0"][5:]), h(o.get("note") or "沒跌到掛價"))
+        return "<div><span><b>%s %s</b><br><span class='small'>%s %s 選出｜%s → %s（%s）</span></span><span><b>%s</b></span></div>" % (
+            h(o["code"]), h(o["name"]), h(o.get("mode", "B")), h(o["d0"][5:]), fmt(o["buy"]), fmt(o["sell"]), h(o.get("how", "")), pct_html(o["ret"]))
     if done:
-        P.append("<b>最近結果</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>買</th><th>賣</th><th>報酬</th></tr>")
-        for o in done[-40:][::-1]:
-            if o["st"] == "unfilled":
-                P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td colspan=3>%s</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"]), h(o.get("note") or "沒跌到掛價，未成交")))
-            else:
-                P.append("<tr><td>%s %s</td><td>%s</td><td>%s</td><td>%s</td><td>%s（%s）</td><td>%s</td></tr>" % (
-                    h(o.get("mode", "B")), h(o["d0"]), h(o["code"]), h(o["name"]), fmt(o["buy"]), fmt(o["sell"]), h(o.get("how", "")), pct_html(o["ret"])))
-        P.append("</table>")
+        P.append("<p style='margin:12px 0 2px'><b>最近結果</b></p><div class='lst'>" + "".join(row(o) for o in done[:10]) + "</div>")
+        if len(done) > 10:
+            P.append("<details><summary>更早的 %d 筆</summary><div class='lst'>%s</div></details>" % (min(len(done), 40) - 10, "".join(row(o) for o in done[10:40])))
     P.append("</div>")
     return "".join(P)
 
@@ -1418,7 +1457,7 @@ def eval_to_dict(e):
                     fmt(I["c"]), fmt(I["ma20"]), fmt(I["ma60"]), fmt(I["ma240"]), fmt(I["high_250"]), fmt(I["ath"]), I["vol_ratio"], I["date"]))
 
 SEARCH_HTML = """
-<h2>查詢個股（全市場）</h2><div class='card'>
+<h2 id='search'>查詢個股（全市場）</h2><div class='card'>
 <input id='q' type='search' autocomplete='off' placeholder='輸入代號或名稱，例如 2330 或 台積電' style='width:min(320px,70vw)'> <button id='go'>查詢</button>
 <div id='res' style='margin-top:10px'>載入全市場資料中…</div></div>
 <script>
@@ -1514,11 +1553,14 @@ function render(){
   if(!D){box.textContent='載入價格中…';return}
   let tc=0,tv=0,hiUp=false; const rows=[], KV={short:0,long:0,core:0}, KN={short:'短線',long:'長期',core:'0050 核心'};
   H.forEach((h,i)=>{const d=MAP[h.code]; const q=+h.q||0;
-    if(!d){rows.push({i,h,html:'<tr><td>'+esc(h.code)+'</td><td colspan=4>今天沒有這檔的資料（成交太少或代號錯誤）</td><td><button data-del="'+i+'">刪</button></td></tr>',r:0});return}
+    if(!d){rows.push({i,h,html:'<div class="sc" style="margin:8px 0"><div class="hd"><b>'+esc(h.code)+'</b><button data-del="'+i+'">刪除</button></div><div class="small">今天沒有這檔的資料（成交太少或代號錯誤）</div></div>',r:0});return}
     const r=(d.c/h.p-1)*100; tc+=h.p*q; tv+=d.c*q; KV[h.k||'short']=(KV[h.k||'short']||0)+d.c*q;
     if(h.k==='long' && d.c>(+h.hi||0)){h.hi=d.c; hiUp=true;}   // 記住買進後最高價（只用收盤／盤中價，近似）
     const adv=advise(h,d).map(a=>'<div class="'+(a[0]==='sell'?'ex':a[0]==='take'?'warn':a[0]==='info'?'small':'')+'">'+esc(a[1])+'</div>').join('');
-    rows.push({i,h,r,html:'<tr><td><b>'+esc(h.code)+'</b> '+esc(d.name)+'<div class="small">'+esc(KN[h.k||'short']||'短線')+'</div></td><td>'+esc(h.p)+'</td><td>'+esc(d.c)+'</td><td><span class="'+(r>=0?'up':'dn')+'">'+(r>=0?'+':'')+r.toFixed(1)+'%</span></td><td>'+adv+'</td><td><button data-del="'+i+'">刪</button></td></tr>'});
+    const pl=(d.c-h.p)*q;
+    rows.push({i,h,r,html:'<div class="sc" style="margin:8px 0"><div class="hd"><span><b style="font-size:17px">'+esc(h.code)+' '+esc(d.name)+'</b> <span class="small">'+esc(KN[h.k||'short']||'短線')+'</span></span><b class="'+(r>=0?'up':'dn')+'">'+(r>=0?'+':'')+r.toFixed(1)+'%</b></div>'
+      +'<div class="small">買 '+esc(h.p)+' × '+esc(q)+' 股 → 現價 '+esc(d.c)+'（'+(pl>=0?'+':'')+Math.round(pl).toLocaleString()+' 元）</div>'
+      +'<div style="margin-top:6px">'+adv+'</div><div style="text-align:right;margin-top:4px"><button data-del="'+i+'">刪除</button></div></div>'});
   });
   const pnl=tv-tc, pr=tc?pnl/tc*100:0;
   if(hiUp) save();
@@ -1530,7 +1572,7 @@ function render(){
   if(tv>0){const parts=Object.keys(KV).filter(k=>KV[k]>0).map(k=>KN[k]+' '+Math.round(KV[k]).toLocaleString()+' 元（'+(KV[k]/tv*100).toFixed(0)+'%）');
     sum+='<p><b>配置：</b>'+esc(parts.join('、'))+'<span class="small">　計畫是 0050 核心 7 成、短線 3 成'+(KV.core>0?'':'；目前還沒有 0050 核心部位')+'</span></p>';}
   sum+='<p class="small">價格時間：'+esc(PT)+'（盤中每天約 12:30、13:10 更新，收盤後約 16:40 更新）</p>';
-  box.innerHTML=sum+'<table><tr><th>股票</th><th>買價</th><th>現價</th><th>損益</th><th>建議</th><th></th></tr>'+rows.map(x=>x.html).join('')+'</table>';
+  box.innerHTML=sum+'<div class="grid">'+rows.map(x=>x.html).join('')+'</div>';
 }
 document.getElementById('hadd').addEventListener('click',()=>{
   const c=document.getElementById('hc').value.trim(), p=parseFloat(document.getElementById('hp').value), q=parseInt(document.getElementById('hq').value||'1000');
@@ -1878,6 +1920,18 @@ def long_html(longs, nchk, F):
              "b.textContent=on?'顯示全部':'只看電子類';document.querySelectorAll('.lrow').forEach(function(r){r.style.display=(on&&r.dataset.e==='0')?'none':'';});});})();</script>")
     return "".join(P)
 
+def site_nav(page):
+    """頂端快速跳轉（手機上滑來滑去找區塊很累）：只列頁面上真的有的區塊"""
+    items = [("g0", "買進候選"), ("g1", "觀察"), ("strategy", "本週機制"), ("search", "查股"), ("portfolio", "我的持股"),
+             ("long", "長線名單"), ("paper", "模擬單"), ("intraday.html", "盤中版")]
+    out = []
+    for k, t in items:
+        if k.endswith(".html"):
+            out.append("<a href='%s'>%s</a>" % (k, t))
+        elif "id='%s'" % k in page:
+            out.append("<a href='#%s'>%s</a>" % (k, t))
+    return "<nav class='nav'>%s</nav>" % "".join(out)
+
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
     log("== 網站版：計算全市場 ==")
@@ -2041,6 +2095,7 @@ def run_site(outdir, workers=4):
         log("⚠ 長線觀察名單失敗：%s %s" % (type(ex).__name__, str(ex)[:80]))
     page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + lhtml + ptxt + "<h2>模型怎麼選股", 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
+    page = page.replace("<!--NAV-->", site_nav(page), 1)
     page = page.replace("</body>", fresh_js("market.json") + "</body>", 1)
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
@@ -2366,6 +2421,8 @@ def run_intraday(outdir):
             + bt_cand_note().replace("%", "%%") + "請先用 3 成資金或零股。"
             "<br><a href='index.html'>← 回昨天收盤後的完整清單與查詢</a>") % (ldate, now) + "</div>" + RERUN_HTML + "<div>"
     page = render("小誠誠短線選股模型 盤中尾盤版 %s" % ldate, M, evals, extra_note=note)
+    page = page.replace("<!--NAV-->", "<nav class='nav'><a href='./'>← 每日清單</a>" + "".join(
+        "<a href='#%s'>%s</a>" % (k, t) for k, t in (("g0", "買進候選"), ("g1", "觀察")) if "id='%s'" % k in page) + "</nav>", 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
     page = page.replace("</body>", fresh_js("intraday.json") + "</body>", 1)

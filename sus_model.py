@@ -2219,7 +2219,7 @@ def run_site(outdir, workers=4):
         with open(os.path.join(outdir, "market_hist.json"), "w", encoding="utf-8") as f:
             json.dump(MH, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         TA = turn_alert(M, MH, sdate)
-        log("TURN_ALERT date=%s on=%s 融資%s億（比一年高點 %s%%） 指數%s 月線%s 量%s" % (
+        log("TURN_STATE date=%s on=%s 融資%s億（比一年高點 %s%%） 指數%s 月線%s 量%s" % (
             sdate, "YES" if TA["on"] else "NO", TA.get("margin"), TA.get("m_dd"), fmt(TA.get("taiex")), fmt(TA.get("ma20")), TA.get("tr")))
     except Exception as ex:
         log("⚠ 轉多預警失敗：%s" % ex)

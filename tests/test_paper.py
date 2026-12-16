@@ -117,5 +117,16 @@ sj = _json.loads(next(l for l in buf.getvalue().splitlines() if l.startswith("SH
 k3 = next(k for k in sj if k.startswith("S3") and "5天" in k)
 check("一路跌的股票：跌不停放空抱 5 天有賺", sj[k3]["空頭"]["r"] > 0 and sj[k3]["空頭"]["w"] == 100)
 
+# 10) 處置剩餘天數扣掉休市日：處置到 2/12（五），2/8~2/11 休市 → 2/5（五）時只剩 1 個交易日（後天出關）
+hist = [bar(D(2026, 12, 1) + datetime.timedelta(days=k), 100, 101, 99, 100.0) for k in range(70)]
+I = m.indicators(hist, None)
+disp = {"9999": dict(end=D(2027, 2, 12), times=1)}
+m.HOLIDAYS.clear(); m.HOLIDAYS.update({D(2027, 2, 8), D(2027, 2, 9), D(2027, 2, 10), D(2027, 2, 11)})
+e_ = m.evaluate("9999", "測試", I, disp, {"state": "多頭"}, D(2027, 2, 5))
+check("春節休市時處置剩 1 個交易日", e_["disp"]["days_left"] == 1)
+m.HOLIDAYS.clear()
+e_ = m.evaluate("9999", "測試", I, disp, {"state": "多頭"}, D(2027, 2, 5))
+check("沒有休市資料時退回只扣週末（剩 5 天）", e_["disp"]["days_left"] == 5)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

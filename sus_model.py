@@ -546,6 +546,36 @@ def market_state(snap):
         M["notes"].append("領頭羊台積電跌近跌停，盡量不買。")
     return M
 
+# ---------------------------------------------------------------- 交易日曆
+TWSE_HOLIDAY = "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule"
+HOLIDAYS = set()
+
+def load_holidays():
+    """證交所休市日（含春節、國定假日；「開始交易日／最後交易日」那幾列是有交易的，不算）。以月快取。"""
+    cf = os.path.join(CACHE_DIR, "holidays_%s.json" % tw_now().strftime("%Y-%m"))
+    try:
+        with open(cf, encoding="utf-8") as f:
+            ds = json.load(f)
+    except Exception:
+        ds = []
+        try:
+            for r in http_json(TWSE_HOLIDAY, tries=2) or []:
+                d = roc_to_date(pick(r, "Date", "日期"))
+                txt = " ".join(str(v) for v in r.values())
+                if d and d.weekday() < 5 and "開始交易" not in txt and "最後交易" not in txt:
+                    ds.append(str(d))
+            if ds:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                with open(cf, "w", encoding="utf-8") as f:
+                    json.dump(ds, f)
+        except Exception as e:
+            log("⚠ 休市日抓取失敗（處置剩餘天數只扣週末）：%s" % str(e)[:60])
+    HOLIDAYS.clear(); HOLIDAYS.update(datetime.date.fromisoformat(x) for x in ds)
+    log("休市日：%d 天（平日）" % len(HOLIDAYS))
+
+def is_trading_day(d):
+    return d.weekday() < 5 and d not in HOLIDAYS
+
 # ---------------------------------------------------------------- 規則判斷（核心）
 def evaluate(code, name, I, disp, M, today):
     """回傳 dict(score, verdict, reasons, warns, buy, stop, take)"""
@@ -594,8 +624,8 @@ def evaluate(code, name, I, disp, M, today):
         end = d["end"]
         if end >= today:
             near_high = I["gap_to_high"] <= 10 or I["new_high_120"]
-            days_left = sum(1 for k in range((end - today).days + 1)
-                            if (today + datetime.timedelta(days=k)).weekday() < 5) - 1
+            # 處置還剩幾個交易日（扣掉週末和證交所休市日，春節等長假前後才不會算錯出關日）
+            days_left = sum(1 for k in range(1, (end - today).days + 1) if is_trading_day(today + datetime.timedelta(days=k)))
             dinfo = dict(end=end, days_left=days_left, times=d.get("times", 1))
             weak = I["falling"] or I["gap_to_high"] > 30
             if (near_high or I["lu_20"] >= 2) and not weak:
@@ -899,6 +929,7 @@ def save_and_open(name, content):
 
 def run_daily(max_n=220):
     log("== 蘇松平選股模型 %s：產生今日清單 ==" % VERSION)
+    load_holidays()
     snap, sdate = fetch_today()
     if not snap:
         log("❌ 抓不到當日行情，請確認網路後再試。")
@@ -957,6 +988,7 @@ def run_daily(max_n=220):
 
 def run_query(codes):
     log("== 蘇松平選股模型 %s：查詢 %s ==" % (VERSION, " ".join(codes)))
+    load_holidays()
     snap, sdate = fetch_today()
     disp = fetch_disposal()
     M = market_state(snap) if snap else {"state": "-", "advice": "大盤資料抓取失敗", "notes": [], "weights": [], "w_avg": None, "n_lu": 0, "n_ld": 0}
@@ -1499,6 +1531,7 @@ def run_site(outdir, workers=4):
     log("== 網站版：計算全市場 ==")
     side = ThreadPoolExecutor(max_workers=2)
     f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和當日行情同時抓
+    f_hol = side.submit(load_holidays)
     snap, sdate = fetch_today()
     if not snap:
         raise SystemExit("抓不到當日行情")
@@ -1507,7 +1540,7 @@ def run_site(outdir, workers=4):
     log("大盤判斷依據：加權 %s（資料日 %s）月線 %s 季線 %s｜4 大權值股平均 %s｜漲停 %d 跌停 %d → %s" % (
         fmt(M.get("taiex")), M.get("taiex_date"), fmt(M.get("taiex_ma20")), fmt(M.get("taiex_ma60")),
         ("%+.2f%%" % M["w_avg"]) if M.get("w_avg") is not None else "-", M.get("n_lu", 0), M.get("n_ld", 0), M.get("state")))
-    M["indm"] = f_ind.result(); M["ist"] = group_stats(snap, M["indm"]); side.shutdown(wait=False)
+    M["indm"] = f_ind.result(); M["ist"] = group_stats(snap, M["indm"]); f_hol.result(); side.shutdown(wait=False)
     codes = [c for c, s in snap.items() if is_stock(c) and (s["v"] or 0) >= 50000 and (s["c"] or 0) > 0]
     log("全市場 %d 檔" % len(codes))
     def job(code):
@@ -1856,6 +1889,7 @@ def run_intraday(outdir):
     from concurrent.futures import ThreadPoolExecutor
     side = ThreadPoolExecutor(max_workers=2)
     f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和即時行情同時抓
+    f_hol = side.submit(load_holidays)
     base, _ = fetch_snapshot()
     snap, ldate = fetch_live(base)
     if not snap:
@@ -1866,7 +1900,7 @@ def run_intraday(outdir):
     log("大盤判斷依據：加權 %s（資料日 %s）月線 %s 季線 %s｜4 大權值股平均 %s｜漲停 %d 跌停 %d → %s" % (
         fmt(M.get("taiex")), M.get("taiex_date"), fmt(M.get("taiex_ma20")), fmt(M.get("taiex_ma60")),
         ("%+.2f%%" % M["w_avg"]) if M.get("w_avg") is not None else "-", M.get("n_lu", 0), M.get("n_ld", 0), M.get("state")))
-    M["indm"] = f_ind.result(); M["ist"] = group_stats(snap, M["indm"]); side.shutdown(wait=False)
+    M["indm"] = f_ind.result(); M["ist"] = group_stats(snap, M["indm"]); f_hol.result(); side.shutdown(wait=False)
     # 前一晚美股費半（回測：跌超過 3% 時，尾盤買勝率 65%、隔天跌停機率 8%，約平常 3 倍 → 減量）
     try:
         sb, _ = _yahoo("%5ESOX", "1mo", "1d")

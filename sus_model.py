@@ -1032,7 +1032,9 @@ def next_bar(bars, d):
             return b
     return None
 
-def update_paper(evals, sdate):
+PAPER_S_MAX = 5   # 做空試跑每天最多幾檔
+
+def update_paper(evals, sdate, state=None):
     try:
         led = http_json(PAGES_URL + "paper.json", tries=2)
         if not isinstance(led, dict) or "orders" not in led:
@@ -1117,7 +1119,7 @@ def update_paper(evals, sdate):
             except Exception:
                 continue
         d0 = datetime.date.fromisoformat(o["d0"])
-        b1 = next_bar(bars, d0) if o.get("mode") not in ("A", "AR") else next((b for b in bars if b["d"] == d0), None)
+        b1 = next_bar(bars, d0) if o.get("mode") not in ("A", "AR", "S") else next((b for b in bars if b["d"] == d0), None)
         if not b1 or b1["d"] > today:
             continue
         if o["st"] == "pending":
@@ -1129,6 +1131,28 @@ def update_paper(evals, sdate):
             else:
                 o["st"] = "unfilled"; o["d1"] = str(b1["d"]); continue
             o["st"] = "filled"; o["d1"] = str(b1["d"])
+        if o["st"] == "filled" and o.get("mode") == "S":
+            # 做空：選出當天收盤空，隔天跌到 -6% 回補、沒跌到收盤回補；隔天一字漲停買不回來 → 順延到能買那天開盤回補
+            k = next((k for k, b in enumerate(bars) if b["d"] == b1["d"]), None)
+            if k is None:
+                continue
+            k += 1; stuck = False
+            while k < len(bars) and bars[k]["d"] <= today and is_limit_up(bars[k - 1]["c"], bars[k]) and bars[k]["h"] <= bars[k]["l"]:
+                k += 1; stuck = True
+            if k >= len(bars) or bars[k]["d"] > today:
+                continue
+            bk, entry = bars[k], o["sell"]
+            tp = round_up_tick(entry * (1 - PAPER_TP))
+            if stuck:
+                cover, how = bk["o"], "隔天一字漲停軋空，順延開盤回補"
+            elif bk["o"] <= tp:
+                cover, how = bk["o"], "開盤達標回補"
+            elif bk["l"] <= tp:
+                cover, how = tp, "盤中 -%d%% 回補" % round(PAPER_TP * 100)
+            else:
+                cover, how = bk["c"], "收盤回補"
+            o.update(buy=cover, how=how, d2=str(bk["d"]), st="closed", ret=round((1 - cover / entry - COST_SHORT) * 100, 2))
+            continue
         if o["st"] == "filled" and o.get("mode") == "C":
             k1 = next((k for k, b in enumerate(bars) if b["d"] == b1["d"]), None)
             if k1 is None or k1 + 20 >= len(bars) or bars[k1 + 20]["d"] > today:
@@ -1176,6 +1200,16 @@ def update_paper(evals, sdate):
             continue
         c = e["I"]["c"]
         led["orders"].append(dict(d0=str(today), code=e["code"], name=e["name"], ref=c, lim=paper_limit(c), sc=e["score"], st="pending", mode="B"))
+    # S 做空試跑（2026-12-16 起）：空頭時「收跌停但當天不是一字鎖死」的股票，收盤空、隔天回補。
+    # 回測 240 天空頭 1956 筆：勝率 72%、平均 +2.91%、軋空 6%——但收在跌停時委賣排隊，實際很可能空不到，先記錄看看。
+    if state == "空頭":
+        sh = [e for e in evals if e["I"].get("limit_down") and e["I"]["h"] > e["I"]["l"] and not e.get("disp") and e["I"]["date"] == today]
+        sh.sort(key=lambda e: -e["I"]["c"] * e["I"]["v"])   # 成交值大的優先（券源較多）
+        for e in sh[:PAPER_S_MAX]:
+            led["orders"].append(dict(d0=str(today), d1=str(today), code=e["code"], name=e["name"], ref=e["I"]["c"], lim=None, sc=e["score"],
+                                      st="filled", sell=e["I"]["c"], mode="S"))
+        if sh:
+            log("模擬單S：今天做空試跑 %s" % "、".join("%s %s" % (e["code"], e["name"]) for e in sh[:PAPER_S_MAX]))
     led["updated"] = str(today)
     def summ(mode):
         closed = [o for o in led["orders"] if o["st"] == "closed" and o.get("mode", "B") == mode]
@@ -1183,7 +1217,7 @@ def update_paper(evals, sdate):
         return dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
                     tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
-    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR")
+    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR"); led["summaryS"] = summ("S")
     # A 組分開統計：中午清單當下「漲停鎖死（委賣 0）」vs 沒鎖死（2026-12-11 起才有這個欄位）
     for key, md, flag in (("summaryA_lock", "A", True), ("summaryA_open", "A", False), ("summaryAR_lock", "AR", True), ("summaryAR_open", "AR", False)):
         cl_ = [o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and "lock" in o and bool(o["lock"]) == flag]
@@ -1198,7 +1232,7 @@ def update_paper(evals, sdate):
             log("0050 同期：%s → %s %+.2f%%" % (b0["d"], eb[-1]["d"], led["etf"]["ret"]))
     except Exception as ex:
         log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
-    for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"])):
+    for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"]), ("做空S", led["summaryS"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
     for k in ("summaryA_lock", "summaryAR_lock"):
         S = led.get(k) or {}
@@ -1246,13 +1280,17 @@ def paper_html(led):
             SC["n"], SC["win"] * 100 / SC["n"], pct_html(SC["avg"])))
     else:
         P.append("<p class='small'>C 還沒有結算（每輪要 20 個交易日）。</p>")
+    SS = led.get("summaryS") or {}
+    P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本約 0.67%%。"
+             "回測 240 天的空頭日：勝率 72%%、平均每筆 +2.9%%、隔天軋空（漲停）6%%；但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>" % (
+        round(PAPER_TP * 100), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
     pend = [o for o in led["orders"] if o["st"] in ("pending", "filled")]
     if pend:
         P.append("<b>進行中</b><table><tr><th>選出日</th><th>代號</th><th>名稱</th><th>狀態</th><th>掛價/買價</th></tr>")
         for o in pend[-40:]:
             md = o.get("mode", "B")
-            st = md + " " + ("等明天買進" if o["st"] == "pending" else ("已買進，抱滿 20 天賣" if md == "C" else "已買進，明天賣"))
-            px = fmt(o.get("buy")) if o["st"] == "filled" else ("開盤市價" if o.get("lim") is None else fmt(o["lim"]))
+            st = md + " " + ("等明天買進" if o["st"] == "pending" else ("已買進，抱滿 20 天賣" if md == "C" else ("已放空，明天回補" if md == "S" else "已買進，明天賣")))
+            px = fmt(o.get("sell") if md == "S" else o.get("buy")) if o["st"] == "filled" else ("開盤市價" if o.get("lim") is None else fmt(o["lim"]))
             P.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(o["d0"]), h(o["code"]), h(o["name"]), st, px))
         P.append("</table>")
     done = [o for o in led["orders"] if o["st"] in ("closed", "unfilled")]
@@ -1636,7 +1674,7 @@ def run_site(outdir, workers=4):
         log("⚠ 大盤轉多偵測失敗：%s" % ex)
     led = {}
     try:
-        led = update_paper(evals, sdate)
+        led = update_paper(evals, sdate, M.get("state"))
         with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:
             json.dump(led, f, ensure_ascii=False, separators=(",", ":"))
         ptxt = paper_html(led)

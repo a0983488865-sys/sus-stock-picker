@@ -128,5 +128,28 @@ m.HOLIDAYS.clear()
 e_ = m.evaluate("9999", "測試", I, disp, {"state": "多頭"}, D(2027, 2, 5))
 check("沒有休市資料時退回只扣週末（剩 5 天）", e_["disp"]["days_left"] == 5)
 
+# 11) S 做空試跑：空頭時記錄收跌停（沒一字鎖死）的股票；隔天跌到 -6% 回補；一字漲停順延
+m.BARS.clear()
+sb = [bar(D(2026, 12, 14), 100, 101, 99, 100.0), bar(D(2026, 12, 15), 98, 99, 90, 90.0)]
+m.BARS["8888"] = [dict(b) for b in sb]
+ev = [dict(code="8888", name="跌停股", score=0, verdict="避開", disp=None, I=dict(limit_down=True, h=99, l=90, c=90.0, v=5000000, date=D(2026, 12, 15)))]
+fake_net(new_ledger([]), dict(date="2026-12-15", picks=[], picks_r=[]))
+led = m.update_paper(ev, D(2026, 12, 15), "空頭")
+so = [o for o in led["orders"] if o["mode"] == "S"]
+check("空頭時記錄 1 筆做空", len(so) == 1 and so[0]["sell"] == 90.0)
+led2 = m.update_paper(ev, D(2026, 12, 15), "震盪")
+check("不是空頭不做空", not any(o["mode"] == "S" for o in led2["orders"]))
+m.BARS["8888"].append(bar(D(2026, 12, 16), 88, 89, 83, 85.0))
+fake_net(new_ledger(so), dict(date="2026-12-16", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 16), "空頭")
+o = next(o for o in led["orders"] if o["mode"] == "S")
+tp = m.round_up_tick(90 * 0.94)
+check("隔天盤中跌到 -6%% 在 %s 回補" % tp, o["st"] == "closed" and o["buy"] == tp and abs(o["ret"] - round((1 - tp / 90 - m.COST_SHORT) * 100, 2)) < 1e-9)
+m.BARS["8888"] = [dict(b) for b in sb] + [bar(D(2026, 12, 16), 99, 99, 99, 99.0), bar(D(2026, 12, 17), 100, 104, 95, 97.0)]
+fake_net(new_ledger([dict(so[0])]), dict(date="2026-12-17", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 17), "空頭")
+o = next(o for o in led["orders"] if o["mode"] == "S")
+check("隔天一字漲停軋空 → 順延到再隔天開盤 100 回補（虧損）", o["st"] == "closed" and o["buy"] == 100 and o["ret"] < 0)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

@@ -18,6 +18,7 @@ jobs:
         env:
           TZ: Asia/Taipei
           TURN_BUDGET: "4500"
+          TURN_QUICK: "1"
         run: python tools/turn_fetch.py
       - name: 存回分支
         if: always()

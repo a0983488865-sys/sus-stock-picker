@@ -5,7 +5,7 @@ import datetime, json, os, sys, time, urllib.request
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(HERE, "research", "turn_data.json")
 UA = "Mozilla/5.0 (research)"
-START = datetime.date(2013, 1, 1)
+START = datetime.date(2013, 1, 1) if not os.environ.get("TURN_QUICK") else datetime.date.today().replace(day=1) - datetime.timedelta(days=40)
 TODAY = datetime.date.today()
 BUDGET = float(os.environ.get("TURN_BUDGET", "4800"))   # 秒
 T0 = time.time()
@@ -117,6 +117,9 @@ def main():
         if n % 50 == 0:
             save(D); print("margin", n, d, D["margin"].get(d), flush=True)
     save(D)
+    if os.environ.get("TURN_QUICK"):
+        print("SAMPLE turnover", sorted(D["turnover"].items())[-3:]); print("SAMPLE inst", list(D["inst"].items())[-1:]); print("SAMPLE margin", sorted(D["margin"].items())[-3:], D["margin_miss"][-3:])
+        os.remove(OUT)
     print("DONE twii=%d turnover=%d inst=%d margin=%d miss=%d" % (len(D["twii"]), len(D["turnover"]), len(D["inst"]), len(D["margin"]), len(D["margin_miss"])), flush=True)
 
 if __name__ == "__main__":

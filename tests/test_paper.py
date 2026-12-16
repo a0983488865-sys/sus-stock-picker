@@ -490,5 +490,37 @@ except RuntimeError:
 check("掛牌清單不完整時報錯（不要只納入一部分）", ok_)
 m.http_json, m.time.sleep = _hj, _sl
 
+# ---- 計分板（只讀帳本做統計，不改模擬單規則）
+lo_, hi_ = m.wilson_ci(8, 10)
+check("Wilson 95%% 區間 8/10 ≈ 49.0~94.3（%s~%s）" % (lo_, hi_), abs(lo_ - 49.0) < 0.2 and abs(hi_ - 94.3) < 0.2 and m.wilson_ci(0, 0) == (0.0, 100.0))
+def SO(code, mode, d0, d2, ret, **kw):
+    return dict(dict(d0=d0, d1=d0, code=code, name=code, mode=mode, st="closed", buy=10, sell=10, d2=d2, ret=ret), **kw)
+sb_orders = [SO("1", "A", "2026-12-10", "2026-12-11", 2.0, qlu=False),           # 確定買得到
+             SO("2", "A", "2026-12-10", "2026-12-11", 5.0, qlu=True),            # 收盤鎖漲停 → 只進參考
+             SO("3", "A", "2026-12-11", "2026-12-14", 3.0),                      # 還沒判斷 → 只進參考、算未確認
+             SO("4", "A", "2026-12-11", "2026-12-14", -1.0, qlu=False, real=True), # 沒鎖、你記了有成交 → 確定
+             SO("4b", "A", "2026-12-11", "2026-12-14", 6.0, qlu=True, real=True), # 鎖漲停但你記了有成交 → 只進參考、另外列
+             SO("5", "A", "2026-12-11", "2026-12-14", 4.0, qlu=False, real=False), # 你記了沒成交 → 都不算
+             dict(d0="2026-12-15", d1="2026-12-15", code="6", name="6", mode="A", st="filled", buy=10, qlu=False),  # 進行中不算
+             SO("7", "B", "2026-12-10", "2026-12-11", 10.0), SO("8", "B", "2026-12-11", "2026-12-12", -20.0), SO("9", "B", "2026-12-11", "2026-12-12", 0.0)]
+etf_sb = [bar(D(2026, 12, 9), 100, 100, 100, 100.0), bar(D(2026, 12, 11), 100, 100, 100, 110.0), bar(D(2026, 12, 12), 99, 99, 99, 99.0),
+          bar(D(2026, 12, 15), 105, 105, 105, 104.5), bar(D(2026, 12, 16), 300, 300, 300, 300.0)]   # 12/16 在統計日之後，不能用到
+SB = m.build_scoreboard(dict(orders=sb_orders, start="2026-12-09", updated="2026-12-15"), {}, {}, etf_sb, now="t")
+GA = next(g for g in SB["groups"] if g["mode"] == "A"); GB = next(g for g in SB["groups"] if g["mode"] == "B")
+check("計分板 A 主數字只算確定買得到的（2 筆、平均 +0.50%）", GA["main"]["n"] == 2 and abs(GA["main"]["avg"] - 0.5) < 1e-9 and GA["main"]["win"] == 1)
+check("計分板 A 參考＝假設鎖漲停也買得到（5 筆，排除你記了沒成交的；鎖漲停但記了有成交的另外列）", GA["ref"]["n"] == 5 and GA["locked"] == 1 and GA["real_yes_locked"] == 1 and GA["unknown"] == 1 and GA["real_no"] == 1)
+check("計分板 進行中的單不算", GA["open"] == 1)
+check("計分板 累積＝同日平分、逐日複利（+10%，再 -10% → -1%），最大回落 10%", GB["main"]["cum"] == -1.0 and GB["main"]["mdd"] == 10.0)
+check("計分板 同期 0050：選出日沒有K線時用前一天收盤、只到統計日（不用之後的價格）、回落用收盤算", GB["etf"]["start"] == "2026-12-09" and GB["etf"]["end"] == "2026-12-15" and GB["etf"]["ret"] == 4.5 and GB["etf"]["mdd"] == 10.0)
+check("計分板 不足 20 筆標樣本不足、不判斷失準", GA["main"]["small"] and GA["cmp"]["flag"] in ("small", "none"))
+many = [SO(str(100 + k), "A", "2026-12-%02d" % (1 + k % 20), "2026-12-%02d" % (2 + k % 20), 2.0 if k < 16 else -1.0, qlu=False) for k in range(25)]
+SB2 = m.build_scoreboard(dict(orders=many, start="2026-12-01", updated="2026-12-22"), {"stats": {"多頭": {"sure": dict(n=40, win=95.0, avg=0.92)}}}, {}, [], now="t")
+GA2 = SB2["groups"][0]; G2 = SB2["gate"]
+check("計分板 n≥20、回測預期勝率在實際 Wilson 區間外 → 失準", GA2["cmp"]["flag"] == "off" and "勝率比回測差" in GA2["cmp"]["status"])
+check("計分板 真錢門檻：25 筆、勝率 64% 過，平均 +0.92% 沒過（還差 0.08）", G2["items"][0]["ok"] and G2["items"][1]["ok"] and not G2["items"][2]["ok"]
+      and "0.08" in G2["items"][2]["gap"] and not G2["passed"])
+pg = m.scoreboard_page(SB)
+check("計分板網頁可產生，標示確定買得到和樣本不足", "確定買得到" in pg and "樣本不足" in pg and "真錢門檻" in pg)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

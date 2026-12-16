@@ -1653,6 +1653,265 @@ def paper_html(led):
     P.append("</div>")
     return "".join(P)
 
+# ---------------------------------------------------------------- 計分板（2026-12-16 起）
+# 只讀模擬單帳本、data/strategy.json、backtest_summary.json 和 0050 收盤價做統計，不改任何選股、評分、門檻或模擬單買賣規則。
+# 只用已經結算的單（賣出那天收盤後才知道的報酬）和清單日期以前的 0050 收盤，沒有用到之後的資料。
+SB_MIN_N = 20                                   # 筆數不足這個數 → 標「樣本不足」，也不判斷是否失準
+SB_GATE = dict(n=20, win=60.0, avg=1.0)         # 真錢門檻：A 組（確定買得到）至少 20 筆、勝率 ≥60%、平均扣成本 >+1%
+SB_GROUPS = (("A", "A 尾盤版"), ("AR", "A 震盪減量"), ("B", "B 收盤後版"), ("C", "C 波段試跑"), ("T", "T 轉多預警試跑"), ("S", "S 做空試跑"))
+SB_QUEUE = ("A", "AR", "T")                     # 13:25 漲停價掛買的組：主數字只算確定買得到的
+
+def wilson_ci(k, n, z=1.96):
+    """勝率的 Wilson 95% 信賴區間（雙邊，百分比）。n=0 → (0, 100)"""
+    if not n:
+        return 0.0, 100.0
+    p = k / n
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    r = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return round(max(0.0, (c - r) / d) * 100, 1), round(min(1.0, (c + r) / d) * 100, 1)
+
+def sb_sure(o):
+    """確定買得到：當天收盤沒鎖漲停（qlu 明確是 False），而且你沒記「沒成交」。
+    收盤鎖漲停但你記了有成交的，不放主數字（只記買到、沒買到不記時會偏高），另外列筆數；
+    qlu 還沒判斷（抓不到日K）的也不算確定，另外列「未確認」筆數"""
+    return o.get("qlu") is False and o.get("real") is not False
+
+def sb_assume(o):
+    """參考：假設收盤鎖漲停也買得到（和回測主數字一樣），只排除你記了沒成交的"""
+    return o.get("real") is not False
+
+def _sb_d(s):
+    return s if isinstance(s, datetime.date) else datetime.date.fromisoformat(str(s)[:10])
+
+def sb_stats(rows):
+    """一組已結算單的成績。累積與最大回落：依賣出日排序，同一天結算的幾筆平分資金（取平均），逐日複利；沒有結算的日子當現金。"""
+    rows = sorted([o for o in rows if o.get("ret") is not None], key=lambda o: (str(o.get("d2") or o.get("d1") or o["d0"]), o["d0"]))
+    n = len(rows)
+    w = sum(1 for o in rows if o["ret"] > 0)
+    lo, hi = wilson_ci(w, n)
+    avg = sum(o["ret"] for o in rows) / n if n else 0.0
+    sd = math.sqrt(sum((o["ret"] - avg) ** 2 for o in rows) / (n - 1)) if n > 1 else None
+    eq, peak, mdd, by = 1.0, 1.0, 0.0, {}
+    for o in rows:
+        by.setdefault(str(o.get("d2") or o.get("d1") or o["d0"]), []).append(o["ret"])
+    for d in sorted(by):
+        eq *= 1 + sum(by[d]) / len(by[d]) / 100
+        peak = max(peak, eq)
+        mdd = max(mdd, (1 - eq / peak) * 100)
+    return dict(n=n, win=w, winp=round(w * 100 / n, 1) if n else None, lo=lo, hi=hi, avg=round(avg, 2) if n else None,
+                sd=round(sd, 2) if sd is not None else None, cum=round((eq - 1) * 100, 2) if n else None, mdd=round(mdd, 2) if n else None,
+                small=n < SB_MIN_N, first=min(o["d0"] for o in rows) if n else None, last=max(str(o.get("d2") or o["d0"]) for o in rows) if n else None)
+
+def sb_etf(bars, d_from, d_to):
+    """同期 0050：d_from 收盤（沒有那天就用之前最近一天）買進持有到 d_to 收盤；最大回落用每天收盤算。只用 d_to 以前的收盤（未含配息）"""
+    if not bars or not d_from or not d_to:
+        return None
+    a, b = _sb_d(d_from), _sb_d(d_to)
+    win = [x for x in bars if x["d"] <= b]
+    base = [x for x in win if x["d"] <= a]
+    if not base:
+        return None
+    seq = [base[-1]] + [x for x in win if x["d"] > a]
+    peak, mdd = seq[0]["c"], 0.0
+    for x in seq:
+        peak = max(peak, x["c"]); mdd = max(mdd, (1 - x["c"] / peak) * 100)
+    return dict(start=str(seq[0]["d"]), end=str(seq[-1]["d"]), ret=round((seq[-1]["c"] / seq[0]["c"] - 1) * 100, 2), mdd=round(mdd, 2))
+
+def sb_compare(act, exp):
+    """實際 vs 回測預期。樣本不足不判斷；n≥20 時，預期勝率落在實際勝率的 Wilson 95% 區間外、
+    或預期平均報酬落在實際平均 ±1.96 個標準誤之外 → 失準"""
+    if not exp or not exp.get("n"):
+        return dict(status="沒有回測對照", flag="none")
+    out = dict(exp_win=exp.get("win"), exp_avg=exp.get("avg"), exp_n=exp.get("n"), src=exp.get("src"))
+    if act["n"]:
+        out["gap_win"] = round(act["winp"] - exp["win"], 1) if exp.get("win") is not None else None
+        out["gap_avg"] = round(act["avg"] - exp["avg"], 2) if exp.get("avg") is not None else None
+    if act["n"] < SB_MIN_N:
+        out.update(status="樣本不足（%d 筆，要 %d 筆才判斷）" % (act["n"], SB_MIN_N), flag="small")
+        return out
+    bad = []
+    if exp.get("win") is not None:
+        if exp["win"] > act["hi"]:
+            bad.append("勝率比回測差")
+        elif exp["win"] < act["lo"]:
+            bad.append("勝率比回測好")
+    if exp.get("avg") is not None and act.get("sd") is not None:
+        se = act["sd"] / math.sqrt(act["n"])
+        if exp["avg"] > act["avg"] + 1.96 * se:
+            bad.append("平均報酬比回測差")
+        elif exp["avg"] < act["avg"] - 1.96 * se:
+            bad.append("平均報酬比回測好")
+    out.update(status=("失準：" + "、".join(bad)) if bad else "在誤差範圍內", flag="off" if bad else "ok")
+    return out
+
+def sb_expected(strat, bt):
+    """各組的回測預期（主數字、參考）。A／T 用本週機制多頭、AR 用震盪：主數字對「只算確定買得到」，參考對「最近驗證（假設鎖漲停也買得到）」"""
+    S = (strat or {}).get("stats") or {}
+    def st_(st, k, lab):
+        x = (S.get(st) or {}).get(k) or {}
+        return dict(n=x.get("n"), win=x.get("win"), avg=x.get("avg"), src="data/strategy.json %s・%s" % (st, lab)) if x.get("n") else None
+    c = (bt or {}).get("cand") or {}
+    bp = (strat or {}).get("bear_pick") or {}
+    bl = next((x for x in ((strat or {}).get("bear_lab") or []) if x.get("name") == bp.get("name")), None) or {}
+    bv = bl.get("valid") or {}
+    return {
+        "A": (st_("多頭", "sure", "全期只算確定買得到"), st_("多頭", "valid", "最近驗證（假設鎖漲停也買得到）")),
+        "AR": (st_("震盪", "sure", "全期只算確定買得到"), st_("震盪", "valid", "最近驗證（假設鎖漲停也買得到）")),
+        "T": (st_("多頭", "sure", "全期只算確定買得到（T 沒有自己的回測，借多頭機制當近似）"), st_("多頭", "valid", "最近驗證（假設鎖漲停也買得到；借多頭機制當近似）")),
+        "B": (dict(n=c.get("nb"), win=c.get("wb"), avg=c.get("rb"), src="backtest_summary.json 收盤後清單隔天開盤買") if c.get("nb") else None, None),
+        "S": (dict(n=bv.get("n"), win=bp.get("expected"), avg=bv.get("avg"), src="data/strategy.json 做空驗證期") if bp.get("expected") is not None and bv.get("n") else None, None),
+        "C": (None, None),
+    }
+
+def build_scoreboard(led, strat, bt, etf_bars, now=None):
+    """計分板資料（寫成 scoreboard.json；週六的模擬單檢查可直接讀）。led＝模擬單帳本、strat＝data/strategy.json、
+    bt＝backtest_summary.json、etf_bars＝0050 日K（只到清單日期）"""
+    orders = (led or {}).get("orders") or []
+    asof = (led or {}).get("updated") or max([o["d0"] for o in orders] or [""])
+    EXP = sb_expected(strat, bt)
+    groups = []
+    for md, lab in SB_GROUPS:
+        allg = [o for o in orders if o.get("mode", "B") == md]
+        closed = [o for o in allg if o.get("st") == "closed"]
+        q = md in SB_QUEUE
+        main = sb_stats([o for o in closed if sb_sure(o)] if q else closed)
+        g = dict(mode=md, label=lab, main=main, open=sum(1 for o in allg if o.get("st") in ("pending", "filled")),
+                 unfilled=sum(1 for o in allg if o.get("st") == "unfilled"))
+        g["etf"] = sb_etf(etf_bars, main["first"], asof) if main["n"] else None
+        if g["etf"] and main["n"]:
+            g["vs_etf"] = round(main["cum"] - g["etf"]["ret"], 2)
+        e_main, e_ref = EXP.get(md, (None, None))
+        g["cmp"] = sb_compare(main, e_main)
+        if q:
+            ref = sb_stats([o for o in closed if sb_assume(o)])
+            g["ref"] = ref
+            g["ref_etf"] = sb_etf(etf_bars, ref["first"], asof) if ref["n"] else None
+            g["ref_cmp"] = sb_compare(ref, e_ref)
+            g["locked"] = sum(1 for o in closed if o.get("qlu") is True and o.get("real") is None)
+            g["unknown"] = sum(1 for o in closed if o.get("qlu") is None and o.get("real") is None)
+            g["real_no"] = sum(1 for o in closed if o.get("real") is False)
+            g["real_yes_locked"] = sum(1 for o in closed if o.get("real") is True and o.get("qlu") is not False)
+        groups.append(g)
+    A = next(g for g in groups if g["mode"] == "A")["main"]
+    items = [
+        dict(k="筆數", need="至少 %d 筆" % SB_GATE["n"], now="%d 筆" % A["n"], ok=A["n"] >= SB_GATE["n"],
+             gap=("還差 %d 筆" % (SB_GATE["n"] - A["n"])) if A["n"] < SB_GATE["n"] else "達標"),
+        dict(k="勝率", need="≥ %.0f%%" % SB_GATE["win"], now=("%.1f%%（Wilson 下界 %.1f%%）" % (A["winp"], A["lo"])) if A["n"] else "—",
+             ok=bool(A["n"]) and A["winp"] >= SB_GATE["win"],
+             gap=("還差 %.1f 個百分點" % (SB_GATE["win"] - A["winp"])) if A["n"] and A["winp"] < SB_GATE["win"] else ("達標" if A["n"] else "還沒有資料")),
+        dict(k="平均（扣成本）", need="> %+.1f%%" % SB_GATE["avg"], now=("%+.2f%%" % A["avg"]) if A["n"] else "—",
+             ok=bool(A["n"]) and A["avg"] > SB_GATE["avg"],
+             gap=("還差 %.2f 個百分點" % (SB_GATE["avg"] - A["avg"])) if A["n"] and A["avg"] <= SB_GATE["avg"] else ("達標" if A["n"] else "還沒有資料")),
+    ]
+    gate = dict(rule="A 尾盤版（只算確定買得到的）至少 %d 筆、勝率 ≥%.0f%%、平均扣成本 >%+.1f%%，三項都過才考慮真錢" % (SB_GATE["n"], SB_GATE["win"], SB_GATE["avg"]),
+                items=items, passed=all(x["ok"] for x in items))
+    c = (bt or {}).get("cand") or {}
+    weak = None
+    if c.get("n"):
+        weak = dict(period=(bt or {}).get("period"), cand=c.get("n"), locked=c.get("nq"), sure=c.get("ns"), win=c.get("ws"), avg=c.get("rs"),
+                    lo=wilson_ci(round((c.get("ws") or 0) * (c.get("ns") or 0) / 100), c.get("ns") or 0)[0] if c.get("ns") else None,
+                    assume_n=c.get("na"), assume_win=c.get("wa"), assume_avg=c.get("ra"))
+    fw = []
+    for f in ((strat or {}).get("forward") or [])[-8:]:
+        x = dict(date=f.get("date"), state=f.get("state"), since=f.get("since"), expected=f.get("expected"), n=f.get("n", 0), win=f.get("win"), avg=f.get("avg"))
+        if x["n"] and x["win"] is None:
+            x["n"] = 0
+        if x["n"]:
+            x["lo"], x["hi"] = wilson_ci(round((x["win"] or 0) * x["n"] / 100), x["n"])
+        x["status"] = sb_compare(dict(n=x["n"], winp=x.get("win"), lo=x.get("lo"), hi=x.get("hi"), avg=x.get("avg"), sd=None),
+                                 dict(n=1, win=x["expected"], avg=None))["status"] if x["expected"] is not None else "沒有預期值"
+        fw.append(x)
+    return dict(asof=asof, generated=str(now or tw_now().strftime("%Y-%m-%d %H:%M")), start=(led or {}).get("start"),
+                etf_all=sb_etf(etf_bars, (led or {}).get("start"), asof), groups=groups, gate=gate, weak=weak, forward=fw,
+                strat_updated=(strat or {}).get("updated"), strat_period=(strat or {}).get("period"),
+                note="勝率附 Wilson 95%% 區間；不足 %d 筆標「樣本不足」、不判斷失準。累積與最大回落：依賣出日排序、同一天結算的平分資金、逐日複利，"
+                     "進行中的單不算（例如一字跌停順延中的虧損要等結算才會出現）；模型回落只在有結算的日子取點，0050 用每天收盤，模型的回落會相對偏小。同期 0050 從該組第一筆選出日收盤買進持有到 %s 收盤（未含配息）。尾盤 A／AR／T 主數字只算確定買得到的"
+                     "（收盤沒鎖漲停、你也沒記沒成交；收盤鎖漲停但你記了有成交的另外列，真實下單請買到沒買到都記）；假設鎖漲停也買得到的只當參考。" % (SB_MIN_N, asof))
+
+def _sb_pct(x, sign=True):
+    return "—" if x is None else (pct_html(x) if sign else "%.1f%%" % x)
+
+def _sb_dd(x):
+    return "0.00%" if not x else "-%.2f%%" % x
+
+def scoreboard_html(SB, standalone=False):
+    """計分板網頁區塊（首頁一張卡片，也輸出成 scoreboard.html）"""
+    h = html.escape
+    P = ["<h2 id='score'>計分板：模擬單真實成績 vs 0050</h2><div class='card'>"]
+    P.append("<p class='small'>統計到 %s（%s 產生）｜原始數字：<a href='scoreboard.json'>scoreboard.json</a>%s</p>" % (
+        h(str(SB.get("asof"))), h(str(SB.get("generated"))), "" if standalone else "｜<a href='scoreboard.html'>單獨開啟</a>"))
+    G = SB["gate"]
+    P.append("<div style='margin:6px 0 10px;padding:10px;border-radius:8px;background:%s'><b>%s 真錢門檻</b>：%s<table><tr><th>項目</th><th>門檻</th><th>現在</th><th>還差</th></tr>%s</table></div>" % (
+        "#e7f7ec" if G["passed"] else "#fdecec", "✅ 已過" if G["passed"] else "⛔ 還沒過", h(G["rule"]),
+        "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s%s</td></tr>" % (h(x["k"]), h(x["need"]), h(x["now"]), "✅ " if x["ok"] else "", h(x["gap"])) for x in G["items"])))
+    W = SB.get("weak")
+    if W:
+        P.append("<p class='warn'><b>⚠ 模型最大的弱點：買不買得到。</b>回測 %s~%s 的 %d 個尾盤候選裡，<b>%d 檔收盤鎖漲停</b>（13:25 才掛的單排在最後面，多半買不到）；"
+                 "確定買得到的只有 <b>%d 筆，勝率 %.1f%%（Wilson 下界 %.1f%%）、平均 %+.2f%%</b>。假設鎖漲停也買得到時是 %d 筆、勝率 %.1f%%、平均 %+.2f%%，這個數字不能當真。</p>" % (
+            h(str((W.get("period") or ["?", "?"])[0])), h(str((W.get("period") or ["?", "?"])[1])), W["cand"], W.get("locked") or 0,
+            W.get("sure") or 0, W.get("win") or 0, W.get("lo") or 0, W.get("avg") or 0, W.get("assume_n") or 0, W.get("assume_win") or 0, W.get("assume_avg") or 0))
+    def stat_line(S, E):
+        if not S["n"]:
+            return "<div class='small'>0 筆，還沒有結算的單</div>"
+        vs = (S["cum"] - E["ret"]) if E else None
+        return ("<div class='mk' style='gap:10px'><div>已結算<br><b>%d 筆</b>%s</div><div>勝率（Wilson 95%% 下界）<br><b>%.0f%%</b>（%.0f%%）</div>"
+                "<div>平均（扣成本）<br><b>%s</b></div><div>累積／最大回落<br><b>%s</b> / %s</div></div>"
+                "<div class='small'>同期 0050（%s 起）：累積 %s、最大回落 %s → %s</div>") % (
+            S["n"], " <b class='warn'>樣本不足</b>" if S["small"] else "", S["winp"], S["lo"], pct_html(S["avg"]), pct_html(S["cum"]), _sb_dd(S["mdd"]),
+            h(E["start"]) if E else "—", pct_html(E["ret"]) if E else "—", _sb_dd(E["mdd"]) if E else "—",
+            "—" if vs is None else ("<b class='up'>贏 0050 %+.2f 點</b>" % vs if vs > 0 else "<b class='dn'>輸 0050 %+.2f 點</b>" % vs))
+    def cmp_line(C):
+        if C.get("flag") == "none":
+            return "<div class='small'>回測預期：沒有回測對照</div>"
+        col = {"off": "#d0021b", "ok": "#0a8f3c"}.get(C["flag"], "#9a5b00")
+        return "<div class='small'>回測預期：勝率 %s、平均 %s（%s，%s 筆）%s → <b style='color:%s'>%s</b></div>" % (
+            _sb_pct(C.get("exp_win"), False), _sb_pct(C.get("exp_avg")), h(C.get("src") or ""), C.get("exp_n") or 0,
+            ("；差距 勝率 %+.1f 點%s" % (C["gap_win"], ("、平均 %+.2f 點" % C["gap_avg"]) if C.get("gap_avg") is not None else "")) if C.get("gap_win") is not None else "", col, h(C["status"]))
+    P.append("<div class='grid'>")
+    for g in SB["groups"]:
+        q = g["mode"] in SB_QUEUE
+        P.append("<div class='sc'><b style='font-size:17px'>%s</b>%s%s%s" % (
+            h(g["label"]), "　<span class='tag t-buy'>主數字＝確定買得到</span>" if q else "", stat_line(g["main"], g.get("etf")), cmp_line(g["cmp"])))
+        if q and g.get("ref"):
+            R = g["ref"]
+            P.append("<div style='margin-top:6px;padding-top:6px;border-top:1px dashed #e3e6ea;color:#889' class='small'>參考（假設收盤鎖漲停也買得到，不能當真）：%s；收盤鎖漲停 %d 筆（其中你記了有成交 %d 筆）、未確認 %d 筆、你記了沒成交 %d 筆。%s</div>" % (
+                ("%d 筆、勝率 %.0f%%（下界 %.0f%%）、平均 %+.2f%%、累積 %+.2f%%" % (R["n"], R["winp"], R["lo"], R["avg"], R["cum"])) if R["n"] else "0 筆",
+                g.get("locked", 0) + g.get("real_yes_locked", 0), g.get("real_yes_locked", 0), g.get("unknown", 0), g.get("real_no", 0), re.sub("<[^>]+>", "", cmp_line(g["ref_cmp"]))))
+        if g.get("open") or g.get("unfilled"):
+            P.append("<div class='small'>進行中 %d 筆（不算）、一字鎖死買不到 %d 筆</div>" % (g.get("open", 0), g.get("unfilled", 0)))
+        P.append("</div>")
+    P.append("</div>")
+    EA = SB.get("etf_all")
+    if EA:
+        P.append("<p class='small'>整個帳本期間（%s 到 %s）0050 買進持有 %s、最大回落 %s。</p>" % (h(EA["start"]), h(EA["end"]), pct_html(EA["ret"]), _sb_dd(EA["mdd"])))
+    fw = [f for f in SB.get("forward") or [] if f.get("n")]
+    P.append("<p class='small'>每週機制的「預期 vs 之後真實」（data/strategy.json forward，週六優化時用更新後的新資料重算，假設鎖漲停也買得到）：%s</p>" % (
+        h("；".join("%s %s 預期 %s%% → %d 筆 %.0f%%（下界 %.0f%%）%s" % (str(f.get("date") or "")[5:], f.get("state") or "", f["expected"], f["n"], f["win"] or 0, f.get("lo") or 0, f["status"]) for f in fw))
+        if fw else "還沒有累積到樣本外的真實結果"))
+    P.append("<p class='small'>%s 回測期間（%s）和模擬單期間有重疊，重疊部分不是「沒看過的資料」；判斷模型要看模擬單和 forward。</p>" % (
+        h(SB["note"]), h("~".join(SB.get("strat_period") or []))))
+    P.append("</div>")
+    return "".join(P)
+
+def scoreboard_page(SB):
+    h = html.escape
+    t = "計分板 %s" % SB.get("asof")
+    return ('<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">%s<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>%s</style></head>'
+            '<body><div class="wrap"><h1>%s</h1><div class="sub">小誠誠短線選股模型｜<a href="./">回每日清單</a>｜僅供參考，不是投資建議</div>%s</div></body></html>') % (
+        NOCACHE_META, h(t), CSS, h(t), scoreboard_html(SB, standalone=True))
+
+def scoreboard_log(SB):
+    """寫進執行紀錄（SCOREBOARD 開頭，給檢查讀）"""
+    for g in SB["groups"]:
+        S, E = g["main"], g.get("etf") or {}
+        log("SCOREBOARD %s %s：%d 筆 勝率 %s（下界 %s%%）平均 %s 累積 %s 回落 %s｜同期0050 %s 回落 %s｜%s%s" % (
+            g["mode"], "確定買得到" if g["mode"] in SB_QUEUE else "", S["n"], ("%.0f%%" % S["winp"]) if S["n"] else "-", S["lo"],
+            ("%+.2f%%" % S["avg"]) if S["n"] else "-", ("%+.2f%%" % S["cum"]) if S["n"] else "-", ("%.2f%%" % S["mdd"]) if S["n"] else "-",
+            ("%+.2f%%" % E["ret"]) if E else "-", ("%.2f%%" % E["mdd"]) if E else "-", g["cmp"]["status"],
+            ("｜參考（假設鎖漲停買得到）%d 筆 平均 %s" % (g["ref"]["n"], ("%+.2f%%" % g["ref"]["avg"]) if g["ref"]["n"] else "-")) if g.get("ref") else ""))
+    log("SCOREBOARD 真錢門檻：%s｜%s" % ("過" if SB["gate"]["passed"] else "沒過", "；".join("%s %s（%s）" % (x["k"], x["now"], x["gap"]) for x in SB["gate"]["items"])))
+
 # ---------------------------------------------------------------- 網站版（GitHub Actions 每天跑，手機看）
 def mark_reduce(evals, M):
     """震盪時，只被「大盤不是多頭」濾網擋下的最強漲停股 → 可減量買（每檔 SAT_POS['震盪']）"""
@@ -2185,7 +2444,7 @@ def long_html(longs, nchk, F):
 def site_nav(page):
     """頂端快速跳轉（手機上滑來滑去找區塊很累）：只列頁面上真的有的區塊"""
     items = [("g0", "買進候選"), ("g1", "觀察"), ("turn", "轉多預警"), ("strategy", "本週機制"), ("search", "查股"), ("portfolio", "我的持股"),
-             ("long", "長線名單"), ("paper", "模擬單"), ("intraday.html", "盤中版")]
+             ("long", "長線名單"), ("score", "計分板"), ("paper", "模擬單"), ("intraday.html", "盤中版")]
     out = []
     for k, t in items:
         if k.endswith(".html"):
@@ -2449,6 +2708,22 @@ def run_site(outdir, workers=4):
     except Exception as ex:
         log("⚠ 模擬單失敗：%s" % ex)
         ptxt = ""
+    sbhtml = ""
+    if led.get("orders") is not None:
+        try:
+            try:
+                eb_sb = daily_upto("0050.TW", "tse_0050.tw", sdate, "0050", "2y")   # 只到清單日期
+            except Exception as ex:
+                log("⚠ 計分板：0050 日K抓不到（%s），0050 欄位留空" % str(ex)[:60]); eb_sb = []
+            SB = build_scoreboard(led, STRAT, load_bt(), eb_sb)
+            with open(os.path.join(outdir, "scoreboard.json"), "w", encoding="utf-8") as f:
+                json.dump(SB, f, ensure_ascii=False, separators=(",", ":"))
+            with open(os.path.join(outdir, "scoreboard.html"), "w", encoding="utf-8") as f:
+                f.write(scoreboard_page(SB))
+            sbhtml = scoreboard_html(SB)
+            scoreboard_log(SB)
+        except Exception as ex:
+            log("⚠ 計分板失敗：%s %s" % (type(ex).__name__, str(ex)[:80]))
     try:
         chtml = core_html(M, led)
     except Exception as ex:
@@ -2505,7 +2780,7 @@ def run_site(outdir, workers=4):
         log("長線觀察名單：檢查 %d 檔、入選 %d 檔：%s" % (nchk, len(longs), "、".join("%s %s" % (x["code"], x["name"]) for x in longs[:10])))
     except Exception as ex:
         log("⚠ 長線觀察名單失敗：%s %s" % (type(ex).__name__, str(ex)[:80]))
-    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + lhtml + ptxt + "<h2>模型怎麼選股", 1)
+    page = page.replace("<h2>模型怎麼選股", SEARCH_HTML + HOLD_HTML + lhtml + sbhtml + ptxt + "<h2>模型怎麼選股", 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8">' + NOCACHE_META, 1)
     page = page.replace("<!--NAV-->", site_nav(page), 1)
     page = page.replace("</body>", fresh_js("market.json") + "</body>", 1)
@@ -2762,7 +3037,7 @@ def notify_lines(M, picks, picks_r, ldate, now, late):
 def run_intraday(outdir):
     log("== 盤中尾盤版 ==")
     os.makedirs(outdir, exist_ok=True)
-    keep_pages_files(outdir, ["index.html", "data.json", "paper.json", "market.json", "disposal_history.json"])
+    keep_pages_files(outdir, ["index.html", "data.json", "paper.json", "market.json", "disposal_history.json", "scoreboard.json", "scoreboard.html"])
     load_pause(outdir)
     from concurrent.futures import ThreadPoolExecutor
     side = ThreadPoolExecutor(max_workers=2)

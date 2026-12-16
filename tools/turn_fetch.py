@@ -49,7 +49,8 @@ def months():
 def main():
     D = load()
     # 1) 加權指數
-    j = get("https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?range=max&interval=1d")
+    p1 = int(datetime.datetime(START.year, START.month, START.day).timestamp()) - 86400 * 5
+    j = get("https://query1.finance.yahoo.com/v8/finance/chart/%5ETWII?period1=" + str(p1) + "&period2=" + str(int(time.time())) + "&interval=1d")
     r = j["chart"]["result"][0]; q = r["indicators"]["quote"][0]
     tz = datetime.timezone(datetime.timedelta(hours=8))
     for i, t in enumerate(r["timestamp"]):
@@ -73,17 +74,26 @@ def main():
             print("FMTQIK fail", key, e, flush=True)
         time.sleep(2.2)
     print("TURNOVER", len(D["turnover"]), flush=True); save(D)
-    # 3) 三大法人（月）
+    # 3) 三大法人：試幾種格式（月 → 週）
+    if os.environ.get("TURN_QUICK"):
+        for u in ("type=month&monthDate=%s01", "type=month&dayDate=%s15", "type=week&weekDate=%s15", "type=day&dayDate=%s15"):
+            try:
+                j = get("https://www.twse.com.tw/rwd/zh/fund/BFI82U?" + (u % TODAY.strftime("%Y%m")) + "&response=json", tries=1)
+                print("INSTPROBE", u, j.get("stat"), j.get("title"), (j.get("data") or [])[-2:], flush=True)
+            except Exception as e:
+                print("INSTPROBE", u, "fail", e, flush=True)
+            time.sleep(2.2)
     for m in months():
         key = m.strftime("%Y%m")
         if key in D["inst"] and key != TODAY.strftime("%Y%m"):
             continue
         try:
-            j = get("https://www.twse.com.tw/rwd/zh/fund/BFI82U?type=month&dayDate=%s01&response=json" % key)
+            j = get("https://www.twse.com.tw/rwd/zh/fund/BFI82U?type=month&monthDate=%s01&response=json" % key, tries=2)
             rows = j.get("data") or []
-            D["inst"][key] = {str(r_[0]).strip(): num(r_[3]) for r_ in rows}
+            if rows:
+                D["inst"][key] = {str(r_[0]).strip(): num(r_[3]) for r_ in rows}
         except Exception as e:
-            print("BFI82U fail", key, e, flush=True)
+            print("BFI82U fail", key, str(e)[:80], flush=True)
         time.sleep(2.2)
     print("INST", len(D["inst"]), flush=True); save(D)
     # 4) 融資餘額：每週五（休市往前找），用成交金額表的交易日
@@ -118,7 +128,7 @@ def main():
             save(D); print("margin", n, d, D["margin"].get(d), flush=True)
     save(D)
     if os.environ.get("TURN_QUICK"):
-        print("SAMPLE turnover", sorted(D["turnover"].items())[-3:]); print("SAMPLE inst", list(D["inst"].items())[-1:]); print("SAMPLE margin", sorted(D["margin"].items())[-3:], D["margin_miss"][-3:])
+        print("SAMPLE twii", sorted(D["twii"].items())[:2], len(D["twii"])); print("SAMPLE turnover", sorted(D["turnover"].items())[-3:]); print("SAMPLE inst", list(D["inst"].items())[-1:]); print("SAMPLE margin", sorted(D["margin"].items())[-3:], D["margin_miss"][-3:])
         os.remove(OUT)
     print("DONE twii=%d turnover=%d inst=%d margin=%d miss=%d" % (len(D["twii"]), len(D["turnover"]), len(D["inst"]), len(D["margin"]), len(D["margin_miss"])), flush=True)
 

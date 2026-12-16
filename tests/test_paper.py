@@ -259,6 +259,11 @@ a1 = next(x for x in L_ if x["code"] == "A1")
 check("月營收連續年增 3 個月（9、10、11 月）", a1["stk"] == 3 and m.yoy_streak({"11511": 3, "11509": 2}, "11511") == 1)
 check("18 倍價＝收盤÷本益比×18", a1["p18"] == 120.0)
 html_ = m.long_html(L_, nchk, F)
+evs2 = evs + [dict(code="2408", name="南亞科", I=LI(100, 95), disp=False)]
+F["rev"]["2408"] = rv(80, 90); F["inc"]["2408"] = dict(y="115", q=3, gm=50, om=40, op=1, eps=10); F["pe"]["2408"] = dict(pe=8, dy=1, pb=1)
+L2, _ = m.long_screen(evs2, F, hist)
+check("記憶體股另列，不搶主名單第一名", L2[0]["code"] != "2408" and L2[-1]["code"] == "2408" and L2[-1]["cyc"])
+check("記憶體另列區塊", "記憶體股 1 檔" in m.long_html(L2, 6, F))
 check("長線名單網頁有表格和只看電子", "長線觀察名單" in html_ and "lelec" in html_ and "好公司" in html_)
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))

@@ -208,5 +208,21 @@ m.PAUSE.clear(); m.STRAT = {}
 check("同勝率樣本多的保守估計較高", m.wilson_lb(79, 2156) > m.wilson_lb(79, 1184))
 check("10 筆勝 9 筆的保守估計低於 2000 筆 80%", m.wilson_lb(90, 10) < m.wilson_lb(80, 2000))
 
+# 16) 通知文字：有標的才產生 NOTIFY；沒有、太晚、空頭 → NOTIFY_NONE
+logs = []
+m.log = lambda msg: logs.append(msg)
+m.STRAT = dict(updated="2026-12-16", policy={"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04)}, stats={"多頭": {"train": {"win": 79.0}}})
+pk = [dict(code="7767", name="仁大資訊", score=94, lu_lock=False, I=dict(c=82.9, prev=75.4)), dict(code="6614", name="資拓宏宇", score=86, lu_lock=True, I=dict(c=67.5, prev=61.4))]
+m.notify_lines({"state": "多頭"}, pk, [], D(2026, 12, 16), "13:05", False)
+txt = "\n".join(l for l in logs if l.startswith("NOTIFY "))
+check("多頭有候選 → 產生通知，含股數、+4% 賣法、鎖死提醒", "7767 仁大資訊" in txt and "+4%" in txt and "可能買不到" in txt and "約 144 股" in txt)
+logs.clear(); m.notify_lines({"state": "空頭"}, pk, [], D(2026, 12, 16), "13:05", False)
+check("空頭 → 不通知", logs and logs[0].startswith("NOTIFY_NONE"))
+logs.clear(); m.notify_lines({"state": "多頭"}, pk, [], D(2026, 12, 16), "13:40", True)
+check("太晚 → 不通知", logs and logs[0].startswith("NOTIFY_NONE"))
+logs.clear(); m.notify_lines({"state": "多頭"}, [], [], D(2026, 12, 16), "13:05", False)
+check("沒有候選 → 不通知", logs and logs[0].startswith("NOTIFY_NONE"))
+m.log = lambda *a, **k: None; m.STRAT = {}
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

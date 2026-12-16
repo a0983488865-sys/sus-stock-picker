@@ -1293,6 +1293,11 @@ def update_paper(evals, sdate, state=None):
     for o in led["orders"]:
         if o["d0"] == str(today) and o.get("mode") in ("A", "AR", "B") and "tp" not in o:
             o["tp"] = _tp
+    for o in led["orders"]:
+        if o["d0"] == str(today) and o.get("mode") in ("A", "AR") and o["st"] == "filled":
+            tpr = o.get("tp", PAPER_TP)
+            log("SELLPLAN %s %s %s 買價%s → 明天掛 %s（+%d%%）賣，開盤超過就開盤賣，沒碰到收盤前賣，跌停一定賣" % (
+                today, o["code"], o["name"], fmt(o["buy"]), fmt(round_down_tick(o["buy"] * (1 + tpr))), round(tpr * 100)))
     led["updated"] = str(today)
     try:
         update_brake(led, today)
@@ -2096,6 +2101,29 @@ def write_live(outdir, snap, ldate):
     except Exception as ex:
         log("⚠ live.json 輸出失敗：%s" % str(ex)[:80])
 
+def notify_lines(M, picks, picks_r, ldate, now, late):
+    """盤中版的手機通知文字：今天 13:25 要買什麼、買多少、隔天怎麼賣。沒有標的就只印 NOTIFY_NONE（排程不發訊息）"""
+    st = M.get("state")
+    if late:
+        log("NOTIFY_NONE 這次是 13:25 後才產生的，不列入"); return
+    P = policy(st)
+    use = [e for e in picks if not e.get("reduce")] if st == "多頭" else (picks_r if st == "震盪" else [])
+    use = sorted(use, key=lambda e: (bool(e.get("lu_lock")), -e["score"]))[:SAT_MAXN]   # 沒鎖死（買得到）的排前面
+    if not use or not P["on"]:
+        log("NOTIFY_NONE 大盤%s，%s" % (st, "本週機制在這種盤不出手" if not P["on"] else "沒有符合條件的股票")); return
+    amt = SAT_POS.get(st, 0); tp = P["tp"]
+    out = ["今天 13:25 最後一盤可以買（%s %s 名單，大盤%s%s）" % (str(ldate)[5:].replace("-", "/"), now, st, "，減量" if st == "震盪" else "")]
+    for e in use:
+        c = e["I"]["c"]; luv = limit_up(e["I"]["prev"]) if e["I"].get("prev") else c
+        sh = int(amt // luv) if luv else 0
+        out.append("・%s %s %d分 現價%s 漲停%s，約 %d 股（%s 元）%s" % (e["code"], e["name"], e["score"], fmt(c), fmt(luv), sh, format(int(sh * luv), ","),
+                                                         "｜漲停鎖死，排隊可能買不到" if e.get("lu_lock") else ""))
+    out.append("買法：13:20 後確認還在漲停、大盤沒有急殺，13:25 用漲停價掛買（零股也可以）。")
+    out.append("賣法：明天掛 +%d%% 賣（買價×%.2f），開盤就超過就開盤賣；沒碰到就收盤前賣；跌停一定賣。" % (round(tp * 100), 1 + tp))
+    out.append("依據：本週機制 %s 回測勝率 %s%%（%s）。模擬單還在累積，先小資金。" % (st, ((STRAT.get("stats") or {}).get(st) or {}).get("train", {}).get("win", "約 71"), "每週六自動調整"))
+    for l in out:
+        log("NOTIFY " + l)
+
 def run_intraday(outdir):
     log("== 盤中尾盤版 ==")
     os.makedirs(outdir, exist_ok=True)
@@ -2167,6 +2195,11 @@ def run_intraday(outdir):
                     return
         except Exception as ex:
             log("（讀取今天的盤中版失敗：%s）" % str(ex)[:60])
+    # 給手機通知用的現成文字（排程只在有標的時轉發）：寫進 log 的 NOTIFY 行
+    try:
+        notify_lines(M, picks, picks_r, ldate, now, late)
+    except Exception as ex:
+        log("⚠ 通知文字產生失敗：%s" % ex)
     note = ("<b>盤中尾盤版（資料時間 %s %s）</b><br>這是盤中價格算出的清單，<b>不是收盤價</b>。用法（書中尾盤隔日沖）："
             "13:20 後再確認一次股票是否仍鎖漲停、大盤沒有急殺，再於 13:25 最後一盤用漲停價掛買；隔天漲 6%% 左右或開高就賣，沒漲收盤前賣。"
             + bt_cand_note().replace("%", "%%") + "請先用 3 成資金或零股。"

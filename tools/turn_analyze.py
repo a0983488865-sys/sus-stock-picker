@@ -87,7 +87,8 @@ def f(x, p=1):
     return "—" if x is None else ("%.*f" % (p, x))
 
 def fwd(i, n):
-    return (C[i + n] / C[i] - 1) * 100 if i + n < N else None
+    """訊號第 i 天收盤才知道 → 從第 i+1 天收盤算起"""
+    return (C[i + 1 + n] / C[i + 1] - 1) * 100 if i + 1 + n < N else None
 
 def report_turns(th):
     piv = [p for p in zigzag(th) if p[1] >= 60]
@@ -157,17 +158,24 @@ def ok(*xs):
 
 SPLIT = "2021-01-01"
 
+SW_COST = 0.002      # 每次換倉成本（0050 手續費＋證交稅＋價差，單邊約 0.2%）
+DIV_YIELD = 0.035    # 加權指數是價格指數，持有時每天補上股息（年殖利率約 3.5%）
+
 def strat(enter, exit_):
-    """多空切換測試：enter 成立就持有大盤，exit_ 成立就出場（中間維持原狀）。回傳 (挑選期, 驗證期) 的 年化%、最大回落%、持有天數比例"""
-    pos, eq, out = 0, 1.0, {}
+    """多空切換測試：第 i 天收盤後才知道訊號，第 i+1 天收盤才進出場（不用訊號當天的收盤價成交）；
+    換倉扣成本、持有時補股息。回傳 (挑選期, 驗證期) 的 年化%、最大回落%、持有天數比例"""
+    pos, want, eq, out = 0, 0, 1.0, {}
     for i in range(61, N):
         if pos and i > 61:
-            eq *= C[i] / C[i - 1]
+            eq *= C[i] / C[i - 1] * (1 + DIV_YIELD / 245)
+        if want != pos:                       # 昨天收盤決定的，今天收盤成交
+            pos = want; eq *= (1 - SW_COST)
         per = "train" if days[i] < SPLIT else "valid"
         o = out.setdefault(per, dict(eq0=eq, peak=eq, dd=0.0, n=0, on=0))
         o["peak"] = max(o["peak"], eq); o["dd"] = min(o["dd"], eq / o["peak"] - 1); o["n"] += 1; o["on"] += pos; o["eq1"] = eq
-        if pos and exit_(i): pos = 0
-        elif not pos and enter(i): pos = 1
+        if pos and exit_(i): want = 0
+        elif not pos and enter(i): want = 1
+        else: want = pos
     res = {}
     for k, o in out.items():
         yrs = o["n"] / 245

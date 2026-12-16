@@ -1790,7 +1790,7 @@ FUND_URLS = dict(
 LONG_RULES = dict(cum_yoy=10.0, gm=20.0, om=8.0, pe_max=22.0, pe_full=18.0, ma60_over=15.0, ret20_max=20.0, min_val=2e7, top=30)
 ELEC_WORDS = ("半導體", "電腦", "光電", "通信", "電子", "資訊")
 # 記憶體（DRAM／NAND／模組／控制晶片）：景氣循環股，景氣高峰時營收暴增、本益比看起來很低，是「便宜的陷阱」→ 不放主名單
-MEMORY = {"2337", "2344", "2408", "2451", "3006", "3260", "4967", "5289", "5351", "6531", "8088", "8271", "8299"}
+MEMORY = {"2337", "2344", "2408", "2451", "3006", "3260", "4967", "5289", "5351", "6531", "8088", "8271", "8299", "4973", "6770"}
 REV_HIST_PATH = os.path.join(HERE, "data", "revenue_hist.json")
 
 def _code_of(r):
@@ -1903,7 +1903,7 @@ def long_html(longs, nchk, F):
     cyc = [x for x in longs if x.get("cyc")]; longs = [x for x in longs if not x.get("cyc")]
     if not longs and not cyc:
         P.append("<p>今天沒有符合全部條件的股票。</p></div>"); return "".join(P)
-    P.append("<button id='lelec' type='button'>只看電子類</button>")
+    P.append("<button id='lelec' type='button'>顯示全部產業</button> <span class='small'>（預設只顯示電子類：%d 檔；全部 %d 檔）</span>" % (sum(1 for x in longs if x["elec"]), len(longs)))
     def card(x):
         band = "可分批買" if x["pe"] <= R_["pe_full"] else "只買半批"
         return ("<div class='lrow' data-e='%d' style='margin:8px 0;padding:8px 10px;border-radius:8px;background:#f6f7f9'>"
@@ -1923,8 +1923,9 @@ def long_html(longs, nchk, F):
              "18 倍以下正常買、18～22 倍買半批、22 倍以上不買；預估 EPS 要看法人報告，每月 12 日的選股檢討會再查。"
              "「18 倍價／22 倍價」是用過去四季 EPS 換算的價位，只供參考。「連 N 月年增」從 2026 年 12 月開始累積紀錄，之後才會越來越完整。"
              "這是篩選清單，不是買進建議。</p></div>")
-    P.append("<script>(function(){var b=document.getElementById('lelec'),on=false;if(!b)return;b.addEventListener('click',function(){on=!on;"
-             "b.textContent=on?'顯示全部':'只看電子類';document.querySelectorAll('.lrow').forEach(function(r){r.style.display=(on&&r.dataset.e==='0')?'none':'';});});})();</script>")
+    P.append("<script>(function(){var b=document.getElementById('lelec'),on=true;if(!b)return;function ap(){"
+             "b.textContent=on?'顯示全部產業':'只看電子類';document.querySelectorAll('.lrow').forEach(function(r){r.style.display=(on&&r.dataset.e==='0')?'none':'';});}"
+             "ap();b.addEventListener('click',function(){on=!on;ap();});})();</script>")
     return "".join(P)
 
 def site_nav(page):

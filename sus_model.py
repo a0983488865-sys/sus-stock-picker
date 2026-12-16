@@ -3367,7 +3367,7 @@ def research_short(data, test_days, states, tw):
     print("SHORTJSON " + json.dumps(out, ensure_ascii=False), flush=True)
     return out, RW
 
-BT_MIN_UNIVERSE = 1100   # 回測股票池少於這個數（行情只抓到一部分）就不寫入每週機制
+BT_MIN_UNIVERSE = 1700   # 回測股票池少於這個數（行情只抓到一部分；平常約 2000 檔）就不寫入每週機制
 
 def listed_on(d):
     """d 當天兩個交易所有掛牌的普通股 {代號: (市場, 名稱)}（倖存者偏差：找回測期間下市或停止交易的股票用）"""
@@ -3405,7 +3405,7 @@ def exchange_history(code, mkt, d0, d1):
             if dd and c:
                 bars.append(dict(d=dd, o=o or c, h=h or c, l=l or c, c=c, v=(num(r[1]) or 0) * mult)); got = 1
         empty = 0 if got else empty + 1
-        if bars and empty >= 2: break      # 已經下市
+        if bars and empty >= 6: break      # 連續半年沒成交：已經下市（停牌幾個月後復牌的不會被截斷）
         m += 1
         if m > 12: m = 1; y += 1
         time.sleep(1.0)
@@ -3422,7 +3422,7 @@ def run_backtest(days=60, workers=4, outdir=None):
     codes = [c for c in snap if is_stock(c)]
     tw, _ = _yahoo("%5ETWII", "2y", "1d")
     # 倖存者偏差：回測第一天有掛牌、今天已不在清單上的（下市、停止交易）也要納入
-    gone = {}; quiet = {}
+    gone = {}; quiet = {}; surv_ok = False
     try:
         d0_ = tw[-(days + 1)]["d"] if len(tw) > days else tw[0]["d"]
         first = listed_on(d0_)
@@ -3431,8 +3431,9 @@ def run_backtest(days=60, workers=4, outdir=None):
         for b_ in reversed(tw[-3:]):
             try:
                 last = listed_on(b_["d"]); break
-            except Exception:
-                pass
+            except Exception as ex2_:
+                log("⚠ %s 的掛牌清單抓不到：%s" % (b_["d"], str(ex2_)[:80]))
+        surv_ok = bool(last)
         quiet = {c: v for c, v in last.items() if c not in snap}
         gone = {c: v for c, v in first.items() if c not in snap and c not in last}
         log("今天沒成交、仍掛牌的普通股 %d 檔（一併納入）" % len(quiet))
@@ -3482,6 +3483,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                 bars = exchange_history(code, gone[code][0], d0_ - datetime.timedelta(days=430), datetime.date.today())
                 if len(bars) >= 80:
                     gone_src[code] = "交易所"; data[code] = (gone[code][1], bars, []); decs[code] = {}
+                    log("  %s%s 交易所日K %d 天（%s ~ %s）" % (code, gone[code][1], len(bars), bars[0]["d"], bars[-1]["d"]))
                 else:
                     gone_src[code] = "資料只有 %d 天" % len(bars)
                 break
@@ -3529,7 +3531,10 @@ def run_backtest(days=60, workers=4, outdir=None):
     regime = {}
     statsA = {}          # 尾盤 A 組，依「13:00 盤中選股」的判定分類
     dec_cov = dict(days=0, miss=0, tx_miss=0, proxy=0)
-    goneA = dict(n=0, na=0, w=0, r=0.0)   # 下市或停止交易股票在 A 組買進候選的成績（看倖存者偏差影響多大）
+    # 下市或停止交易股票在 A 組買進候選的成績（看倖存者偏差影響多大）。
+    # n/na/w/r＝有盤中資料的（也算在主統計裡）；pn/pna/pw/pr＝只有日K、用日K近似 13:00 的（帶偷看，只單獨列，不進主統計和每週優化）
+    # last＝下市或停止交易前最後一天符合初選、沒有隔天可結算的；unsold＝買了之後一直賣不掉到資料結束的
+    goneA = dict(n=0, na=0, w=0, r=0.0, pn=0, pna=0, pw=0, pr=0.0, last=[], unsold=0)
     def sell_from(bars, k, entry, tp=0.06):
         """第 k 根賣：+tp 停利（最高價要超過停利價一檔）或收盤賣；若當天一字跌停鎖死賣不掉，順延到下一天開盤（不假設成交）"""
         stuck = 0
@@ -3544,10 +3549,14 @@ def run_backtest(days=60, workers=4, outdir=None):
     WCODES = ("2330", "2454", "2317", "2382")
     for d in test_days:
         # 當天全市場：收盤後（day，給收盤後清單 / 隔天開盤買 B 組用）與 13:00 盤中（dday13，給尾盤 A 組用）
-        day = []; dday13 = []
+        day = []; dday13 = []; dproxy = []
         lu = ld = dlu = dld = 0
         for c, (name, bars, mb) in data.items():
             i = idx[c].get(d)
+            if c in gone and i is not None and i >= 61 and i + 1 == len(bars):
+                b_, pb_ = bars[i], bars[i - 1]
+                if b_["v"] >= 300000 and b_["c"] >= 5 and b_["c"] >= pb_["c"] * 1.05:
+                    goneA["last"].append("%s %s%s 漲 %.1f%%" % (d, c, name, (b_["c"] / pb_["c"] - 1) * 100))
             if i is None or i < 61 or i + 1 >= len(bars): continue
             b, pb = bars[i], bars[i - 1]
             pct = (b["c"] / pb["c"] - 1) * 100
@@ -3557,8 +3566,10 @@ def run_backtest(days=60, workers=4, outdir=None):
             db = (decs.get(c) or {}).get(d)
             dec_cov["days"] += 1
             if not db and gone_src.get(c) == "交易所":
-                # 下市股沒有盤中資料：用日K近似 13:00（只有這幾檔，記在 proxy；收盤漲停的才會被選到）
-                db = dict(b); dec_cov["proxy"] += 1
+                # 下市股沒有盤中資料：用日K近似 13:00。這會用到收盤資料（偷看），所以只單獨統計，不進主統計、大盤判斷和每週優化
+                dec_cov["proxy"] += 1
+                dproxy.append((c, name, bars, mb, i, pct, dict(b)))
+                continue
             if not db:
                 dec_cov["miss"] += 1
                 continue
@@ -3594,6 +3605,20 @@ def run_backtest(days=60, workers=4, outdir=None):
         month1 = d.replace(day=1)
         # ---- 尾盤 A 組：13:00 盤中選股（初選同實盤尾盤版：漲 5% 以上或處置股、量 300 張以上、股價 5 元以上），13:25 漲停價掛買
         M13 = {"state": state13}
+        for (c, name, bars, mb, i, dp, db) in dproxy:
+            if db["v"] < 300000 or db["c"] < 5 or not (dp >= 5 or c in dday): continue
+            ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
+            e = evaluate(c, name, indicators(bars[:i] + [db], ath), dday, M13, d)
+            if e["verdict"] != "買進候選": continue
+            goneA["pn"] += 1
+            c0 = bars[i]["c"]
+            if close_fill(bars[i - 1]["c"], bars[i], "opt")[0]:
+                sp, _ = sell_from(bars, i + 1, c0)
+                if sp is None:
+                    goneA["unsold"] += 1
+                else:
+                    rc_ = (sp / c0 - 1 - trade_cost(pos_amount(state13))) * 100
+                    goneA["pna"] += 1; goneA["pw"] += rc_ > 0; goneA["pr"] += rc_
         for (c, name, bars, mb, i, dp, db) in dday13:
             if db["v"] < 300000 or db["c"] < 5 or not (dp >= 5 or c in dday): continue
             ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
@@ -3612,6 +3637,7 @@ def run_backtest(days=60, workers=4, outdir=None):
             rc = None
             if got:
                 sp, stk = sell_from(bars, i + 1, c0)
+                if sp is None and is_c and c in gone: goneA["unsold"] += 1
                 if sp is not None:
                     rc = (sp / c0 - 1 - trade_cost(pos_amount(state13))) * 100
                     sa["na"] += 1; sa["wc"] += rc > 0; sa["rc"] += rc; sa["lda"] += is_limit_down(c0, nb)
@@ -3698,7 +3724,10 @@ def run_backtest(days=60, workers=4, outdir=None):
         log("⚠ 60 分 K 缺太多（股票日缺 %.0f%%、加權指數缺 %d 天），可能被 Yahoo 擋了：這次不寫入 strategy.json 和 backtest_summary.json" % (miss_ * 100, dec_cov["tx_miss"]))
     if write_ok and len(data) < BT_MIN_UNIVERSE:
         write_ok = False
-        log("⚠ 股票池只有 %d 檔（平常約 1400 檔，可能是當天行情只抓到一部分）：這次不寫入 strategy.json 和 backtest_summary.json" % len(data))
+        log("⚠ 股票池只有 %d 檔（平常約 2000 檔，可能是當天行情只抓到一部分）：這次不寫入 strategy.json 和 backtest_summary.json" % len(data))
+    if write_ok and (not d0_ or not surv_ok or any(str(gone_src.get(c, "失敗")).startswith("失敗") for c in gone if c not in data)):
+        write_ok = False
+        log("⚠ 下市或停止交易的股票沒有完整納入（掛牌清單或歷史資料抓不到）：這次不寫入 strategy.json 和 backtest_summary.json")
     if os.environ.get("SUS_OPT") == "1":
         try:
             optimize_strategy(opt_samples, test_days, write_ok, short_rows=short_rows)
@@ -3723,8 +3752,14 @@ def run_backtest(days=60, workers=4, outdir=None):
     log("  B 收盤後＝收盤後清單、隔天開盤買、第三天 +6% 或收盤賣（隔天一字漲停買不到）；一字跌停賣不掉的都順延到能賣的那天開盤賣")
     log("  13:00 盤中資料涵蓋：%d 個股票日缺 60 分 K（共 %d）、%d 天加權指數缺 60 分 K；下市股用日K近似 %d 個股票日" % (
         dec_cov["miss"], dec_cov["days"], dec_cov["tx_miss"], dec_cov["proxy"]))
-    log("  倖存者偏差：股票池含期間下市或停止交易 %d 檔；其中 A 買進候選 %d 次、成交 %d 筆 勝率 %.0f%% 平均 %+.2f%%" % (
-        sum(1 for c in gone if c in data), goneA["n"], goneA["na"], pct_(goneA["w"], goneA["na"]), goneA["r"] / max(goneA["na"], 1)))
+    log("  倖存者偏差：股票池含期間下市或停止交易 %d 檔（Yahoo %d、交易所日K %d）" % (
+        sum(1 for c in gone if c in data), sum(1 for v in gone_src.values() if v == "Yahoo"), sum(1 for v in gone_src.values() if v == "交易所")))
+    log("    有盤中資料的（算在上面主統計裡）：A 買進候選 %d 次、成交 %d 筆 勝率 %.0f%% 平均 %+.2f%%" % (
+        goneA["n"], goneA["na"], pct_(goneA["w"], goneA["na"]), goneA["r"] / max(goneA["na"], 1)))
+    log("    只有日K的（用收盤近似 13:00，帶偷看，只列參考、沒算進主統計和每週優化）：A 買進候選 %d 次、成交 %d 筆 勝率 %.0f%% 平均 %+.2f%%" % (
+        goneA["pn"], goneA["pna"], pct_(goneA["pw"], goneA["pna"]), goneA["pr"] / max(goneA["pna"], 1)))
+    log("    買了之後一直賣不掉到資料結束（沒算進報酬）%d 筆；下市或停止交易前最後一天漲 5%% 以上、沒有隔天可結算的 %d 次%s" % (
+        goneA["unsold"], len(goneA["last"]), ("：" + "、".join(goneA["last"])) if goneA["last"] else ""))
     for k in ("買進候選", "觀察"):
         sa = statsA.get(k) or {}
         if sa.get("n"):
@@ -3755,7 +3790,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                           nb=cs.get("nbb", 0), wb=round(pct_(cs.get("wo", 0), cs.get("nbb", 0)), 1), rb=round(cs.get("ro", 0) / max(cs.get("nbb", 0), 1), 2)),
                 select="%02d:00" % DEC_HOUR, dec_cover=dec_cov,
                 delisted=dict(n=sum(1 for c in gone if c in data), found=len(gone), cand=goneA["n"], na=goneA["na"],
-                              w=round(pct_(goneA["w"], goneA["na"]), 1), r=round(goneA["r"] / max(goneA["na"], 1), 2)),
+                              w=round(pct_(goneA["w"], goneA["na"]), 1), r=round(goneA["r"] / max(goneA["na"], 1), 2),
+                              proxy_cand=goneA["pn"], proxy_na=goneA["pna"], unsold=goneA["unsold"], last=goneA["last"]),
                 locked=locked, disp_records=len(drecs), disp_samples=dispn, state_days=dict(sc_), old_rules=OLD_RULES,
                 regime={k_: dict(n=g_["n"], w=round(g_["w"] * 100 / g_["n"], 1), r=round(g_["r"] / g_["n"], 2), ld=round(g_["ld"] * 100 / g_["n"], 1),
                                  ns=g_.get("ns", 0), ws=round(pct_(g_.get("ws", 0), g_.get("ns", 0)), 1), rs=round(g_.get("rs", 0) / max(g_.get("ns", 0), 1), 2))

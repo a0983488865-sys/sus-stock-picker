@@ -3383,7 +3383,7 @@ def exchange_history(code, mkt, d0, d1):
         if bars and empty >= 2: break      # 已經下市
         m += 1
         if m > 12: m = 1; y += 1
-        time.sleep(0.4)
+        time.sleep(1.0)
     bars.sort(key=lambda b: b["d"])
     for b in bars:
         for k in ("o", "h", "l", "c"): b[k] = round(b[k], 2)
@@ -3441,15 +3441,6 @@ def run_backtest(days=60, workers=4, outdir=None):
                 return code, (s or {}).get("name") or (gone.get(code) or quiet.get(code) or (0, code))[1], bars, mb, dec
             except Exception:
                 pass
-        if code in gone and d0_:
-            # Yahoo 已查不到的下市股：改用交易所月資料（沒有盤中 60 分 K）
-            try:
-                bars = exchange_history(code, gone[code][0], d0_ - datetime.timedelta(days=430), datetime.date.today())
-                if len(bars) >= 80:
-                    gone_src[code] = "交易所"
-                    return code, gone[code][1], bars, [], {}
-            except Exception:
-                pass
         return None
     data = {}
     decs = {}   # 代號 -> {日期: 13:00 時點的當日K}（尾盤 A 組選股用，不偷看收盤）
@@ -3459,6 +3450,19 @@ def run_backtest(days=60, workers=4, outdir=None):
             if i % 300 == 0: log("  下載 %d/%d" % (i, len(codes)))
     log("取得 %d 檔歷史（有 60 分 K 的 %d 檔）" % (len(data), sum(1 for v in decs.values() if v)))
     log("尾盤 A 組：用 %d:00 以前的盤中資料選股；收盤鎖漲停的分兩種算：假設買得到（挑參數用）、當作買不到（保守對照）" % DEC_HOUR)
+    # Yahoo 已查不到的下市股：改用交易所月資料（沒有盤中 60 分 K）。一檔一檔慢慢抓，避免被交易所擋
+    for code in sorted(c for c in gone if c not in data and d0_):
+        for k_ in range(3):
+            try:
+                bars = exchange_history(code, gone[code][0], d0_ - datetime.timedelta(days=430), datetime.date.today())
+                if len(bars) >= 80:
+                    gone_src[code] = "交易所"; data[code] = (gone[code][1], bars, []); decs[code] = {}
+                else:
+                    gone_src[code] = "資料只有 %d 天" % len(bars)
+                break
+            except Exception as ex_:
+                gone_src[code] = "失敗：%s" % str(ex_)[-60:]
+                time.sleep(5 * (k_ + 1))
     if gone:
         log("下市或停止交易的股票取得 %d/%d 檔歷史：%s" % (sum(1 for c in gone if c in data), len(gone),
             "、".join("%s(%s)" % (c, gone_src.get(c) or "無") for c in sorted(gone))))

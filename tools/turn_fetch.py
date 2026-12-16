@@ -69,7 +69,7 @@ def main():
         try:
             j = get("https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date=%s01&response=json" % key)
             for row in j.get("data") or []:
-                D["turnover"][roc(row[0])] = num(row[2])
+                D["turnover"][roc(row[0])] = num(row[2]); D.setdefault("idx", {})[roc(row[0])] = num(row[4])
         except Exception as e:
             print("FMTQIK fail", key, e, flush=True)
         time.sleep(2.2)

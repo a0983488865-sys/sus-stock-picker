@@ -3335,6 +3335,8 @@ def research_short(data, test_days, states, tw):
     print("SHORTJSON " + json.dumps(out, ensure_ascii=False), flush=True)
     return out, RW
 
+BT_MIN_UNIVERSE = 1100   # 回測股票池少於這個數（行情只抓到一部分）就不寫入每週機制
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     log("== 回測最近 %d 個交易日 ==" % days)
@@ -3568,6 +3570,9 @@ def run_backtest(days=60, workers=4, outdir=None):
     if write_ok and (miss_ > 0.2 or dec_cov["tx_miss"] > len(test_days) * 0.2):
         write_ok = False
         log("⚠ 60 分 K 缺太多（股票日缺 %.0f%%、加權指數缺 %d 天），可能被 Yahoo 擋了：這次不寫入 strategy.json 和 backtest_summary.json" % (miss_ * 100, dec_cov["tx_miss"]))
+    if write_ok and len(data) < BT_MIN_UNIVERSE:
+        write_ok = False
+        log("⚠ 股票池只有 %d 檔（平常約 1400 檔，可能是當天行情只抓到一部分）：這次不寫入 strategy.json 和 backtest_summary.json" % len(data))
     if os.environ.get("SUS_OPT") == "1":
         try:
             optimize_strategy(opt_samples, test_days, write_ok, short_rows=short_rows)

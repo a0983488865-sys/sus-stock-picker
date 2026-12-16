@@ -197,7 +197,7 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
     <div>
       <div class="lat-head"><h2>你的思維格柵</h2><span class="hint" id="latcount"></span></div>
       <div class="lat" id="lat"></div>
-      <div class="key"><span><i></i>還沒用過</span><span><i class="l"></i>用過（數字＝次數）</span><span><i class="n"></i>這一次用到</span><span><i style="border-style:dashed"></i>每天新增的模型</span></div>
+      <div class="key"><span><i></i>還沒用過</span><span><i class="l"></i>用過（數字＝次數）</span><span><i class="n"></i>這一次用到</span><span><i style="border-style:dashed"></i>後來新增的模型</span></div>
     </div>
   </div>
 </section>
@@ -220,7 +220,7 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
 
 <section id="kb">
   <h2>知識庫</h2>
-  <p class="hint">每天中午自動收集科技與 AI、電子與半導體、財經與投資、經典書籍和重要大事，整理成「發生什麼事 → 背後的道理 → 怎麼用」，並替格柵新增一個思維模型，讓它每天長大一點。你不用看，問問題時會自動找相關的來用。</p>
+  <p class="hint">收錄科技與 AI、電子與半導體、財經與投資、經典書籍和重要大事，整理成「發生什麼事 → 背後的道理 → 怎麼用」。想更新時，請 Claude 幫你收集一批。你不用看，問問題時會自動找相關的來用。</p>
   <div class="kbstats" id="kbstats"></div>
   <div id="newm"></div>
   <div class="lib-tools"><input id="kq" type="search" placeholder="搜尋知識庫"></div>
@@ -235,7 +235,7 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
     <div><b>3 反過來想</b><p>先問怎樣一定會失敗，再找出你沒發現的假設。</p></div>
     <div><b>4 比較選項</b><p>評估每個選項的好處、代價、機會成本和期望值。</p></div>
     <div><b>5 下一步</b><p>給具體步驟和驗證方法，寫清楚什麼情況該停或改。</p></div>
-    <div><b>＋ 知識庫</b><p>每天中午自動收集新知，問問題時會引用相關的資料。</p></div>
+    <div><b>＋ 知識庫</b><p>收錄的新知和書籍觀念，問問題時會引用相關的資料。</p></div>
     <div><b>6 繼續追問</b><p>對結果有疑問就直接問，會接著原本的分析回答。</p></div>
   </div>
 </section>
@@ -590,7 +590,7 @@ function renderKB(){
   const q=$('#kq').value.trim().toLowerCase();
   const list=kb.filter(k=>!q||JSON.stringify(k).toLowerCase().includes(q)).slice(0,q?60:12);
   $('#kbl').innerHTML=list.length?list.map(k=>`<div class="kbi"><h4><em>${esc(k.cat)}</em>${esc(k.title)}</h4><p class="m">${esc(k.date)} · ${esc(k.source)} · ${arr(k.models).map(esc).join('、')}</p><p>${esc(k.fact)}</p><p><strong>道理：</strong>${esc(k.lesson)}</p>${k.use?`<p><strong>怎麼用：</strong>${esc(k.use)}</p>`:''}${/^https:\/\//.test(k.url||'')?`<a href="${esc(k.url)}" target="_blank" rel="noopener">原文</a>`:''}</div>`).join('')+(q||kb.length<=12?'':`<p class="hint">只顯示最新 12 則，搜尋可找全部。</p>`)
-   :`<p class="empty">${kb.length?'找不到符合的知識。':'知識庫還是空的，每天中午會自動加入。'}</p>`;
+   :`<p class="empty">${kb.length?'找不到符合的知識。':'知識庫還是空的。'}</p>`;
 }
 $('#kq').addEventListener('input',renderKB);
 function renderAll(){renderResult();renderLat();renderLib()}

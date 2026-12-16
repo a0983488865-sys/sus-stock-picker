@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>多元思維模型轉換器</title>
-<meta name="claude:search" content="多元思維模型顧問：輸入你遇到的問題，先回答幾個追問，再用多個學科的思維模型（格柵理論）深入分析，給出選項比較、建議、下一步和停損條件，還能繼續追問。也能貼 YouTube、Podcast 逐字稿或筆記，轉成可執行的行動並存進收藏庫，問問題時會引用。版面有一張依學科排列的思維模型格柵，用過的模型會亮起來。">
+<meta name="claude:search" content="多元思維模型顧問：輸入你遇到的問題、選擇用哪位人物或哪本書的角度（例如蒙格、巴菲特、反脆弱），先回答幾個追問，再用多個學科的思維模型（格柵理論）深入分析，給出選項比較、建議、下一步和停損條件，還能繼續追問。也能貼 YouTube、Podcast 逐字稿或筆記，轉成可執行的行動並存進收藏庫，問問題時會引用。版面有一張依學科排列的思維模型格柵，用過的模型會亮起來。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700;800&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
@@ -111,6 +111,23 @@ td.a{font-weight:700}
 .sugg{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
 .sugg button{min-height:40px;font-size:14px;font-weight:500;border-width:1.5px;text-align:left;line-height:1.3;padding:8px 12px}
 .ask{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+/* lenses */
+.lenses{display:flex;flex-wrap:wrap;gap:6px}
+.lens{min-height:40px;padding:6px 12px;font-size:14px;font-weight:500;border-width:1.5px;line-height:1.25;text-align:left}
+.lens[aria-pressed=true]{background:var(--brick);border-color:var(--brick);color:#fff;font-weight:700}
+.lens small{display:block;font-size:12px;opacity:.8;font-weight:400}
+/* kb */
+.kbstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0;border:2px solid var(--line);margin:14px 0}
+.kbstats div{padding:12px 14px;background:var(--panel);border-right:1px solid var(--soft)}
+.kbstats b{display:block;font-size:28px;line-height:1.1}
+.kbstats span{font-size:13px;color:var(--mute)}
+.kbl{display:grid;gap:8px}
+.kbi{background:var(--panel);border-left:4px solid var(--ink);padding:10px 14px}
+.kbi h4{margin:0;font-size:16px}
+.kbi h4 em{font-style:normal;font-size:12px;color:var(--brick);margin-right:6px}
+.kbi p{margin:4px 0 0;font-size:14px}
+.kbi .m{color:var(--mute)}
+.kbi a{color:var(--brick);font-size:13px}
 /* library */
 .lib-tools{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
 .lib-tools input{max-width:360px}
@@ -139,7 +156,7 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
   <p>把你遇到的問題打進來，它會先追問，再用查理·蒙格的「格柵」：心理學、經濟學、機率、系統、演化等多個學科的模型，從不同角度拆解，給你選項、建議和下一步。從影片、Podcast 學到的東西存進收藏庫後，分析時也會拿來引用。</p>
 </div></header>
 <div class="wrap"><nav class="scroll" aria-label="章節">
-  <a href="#make">開始</a><a href="#result-sec">分析結果</a><a href="#library">收藏庫</a><a href="#how">怎麼運作</a>
+  <a href="#make">開始</a><a href="#result-sec">分析結果</a><a href="#library">收藏庫</a><a href="#kb">知識庫</a><a href="#how">怎麼運作</a>
 </nav></div>
 
 <main class="wrap">
@@ -152,7 +169,9 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
       </div>
       <div id="askF">
         <label>你的問題 <small>越具體越好：發生什麼事、你想要什麼結果、卡在哪</small>
-          <textarea id="prob" rows="6" placeholder="例：手上有一檔股票套牢 20%，要停損還是續抱？&#10;例：要不要離職自己創業？&#10;例：新產品推出三個月，客人試過但回購很低，怎麼辦？"></textarea></label>
+          <textarea id="prob" rows="5" placeholder="例：手上有一檔股票套牢 20%，要停損還是續抱？&#10;例：要不要離職自己創業？&#10;例：新產品推出三個月，客人試過但回購很低，怎麼辦？"></textarea></label>
+        <div style="margin-top:14px"><span style="font-weight:700;font-size:15px">用哪個模型的角度看</span> <small class="hint">最多選 3 個；不選＝自動</small>
+          <div class="lenses" id="lenses" style="margin-top:8px"></div></div>
       </div>
       <div id="learnF" hidden>
         <label>網址 <small>YouTube 或 Podcast 單集頁面（選填）</small>
@@ -198,6 +217,14 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
   <div class="items" id="items"></div>
 </section>
 
+<section id="kb">
+  <h2>知識庫</h2>
+  <p class="hint">每天中午自動收集科技與 AI、電子與半導體、財經與投資、經典書籍和重要大事，整理成「發生什麼事 → 背後的道理 → 怎麼用」。你不用看，問問題時會自動找相關的來用。</p>
+  <div class="kbstats" id="kbstats"></div>
+  <div class="lib-tools"><input id="kq" type="search" placeholder="搜尋知識庫"></div>
+  <div class="kbl" id="kbl"></div>
+</section>
+
 <section id="how">
   <h2 style="margin-bottom:14px">怎麼運作</h2>
   <div class="how">
@@ -206,6 +233,7 @@ footer{padding:24px 0 40px;color:var(--mute);font-size:14px}
     <div><b>3 反過來想</b><p>先問怎樣一定會失敗，再找出你沒發現的假設。</p></div>
     <div><b>4 比較選項</b><p>評估每個選項的好處、代價、機會成本和期望值。</p></div>
     <div><b>5 下一步</b><p>給具體步驟和驗證方法，寫清楚什麼情況該停或改。</p></div>
+    <div><b>＋ 知識庫</b><p>每天中午自動收集新知，問問題時會引用相關的資料。</p></div>
     <div><b>6 繼續追問</b><p>對結果有疑問就直接問，會接著原本的分析回答。</p></div>
   </div>
 </section>
@@ -227,6 +255,21 @@ const D=[
 const MODEL={};D.forEach(([k,n,ms])=>ms.forEach(m=>MODEL[m]=n));
 const LIST=D.map(([k,n,ms])=>n+'：'+ms.join('、')).join('\n');
 const ST=["待做","進行中","有效","無效"];
+const LENSES=[
+ ["蒙格","多元思維","跨學科找原因，先反過來想，避開人類誤判心理"],
+ ["巴菲特","價值投資","能力圈、護城河、安全邊際，用長期擁有者的角度判斷"],
+ ["達利歐","原則","把問題當機器拆解：目標、問題、診斷、設計、執行；極度透明，痛苦＋反思＝進步"],
+ ["塔雷伯","反脆弱","別預測，讓自己在混亂中受益；槓鈴策略、避免毀滅性風險、切膚之痛"],
+ ["孫子","兵法","知己知彼、先勝後戰、避實擊虛、以最小代價取勝"],
+ ["第一性原理","拆到最底層","拆掉類比和慣例，從物理事實和成本結構重組解法"],
+ ["康納曼","思考快與慢","區分直覺系統一和理性系統二，檢查偏誤、基本比率、事前驗屍"],
+ ["克里斯汀生","創新者的兩難","破壞式創新、待完成的工作（客戶雇用產品來完成什麼）"],
+ ["提爾","從0到1","壟斷優於競爭、獨到的祕密、冪律、從小市場起家"],
+ ["葛洛夫","只有偏執狂才能生存","策略轉折點、10 倍力量、在變局中及早轉向"]
+];
+let lensSel=[];
+function renderLenses(){$('#lenses').innerHTML=LENSES.map(([n,s],i)=>`<button type="button" class="lens" data-l="${i}" aria-pressed="${lensSel.includes(i)}">${esc(n)}<small>${esc(s)}</small></button>`).join('')}
+let kb=[];
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=v=>Array.isArray(v)?v:[];
@@ -272,12 +315,23 @@ function setMode(m){
     (canSearch?'只給網址時，會上網搜尋這一集的介紹和摘要，準確度比不上原文。':'目前無法上網搜尋。只給網址的話只能憑網址推測，請盡量貼上逐字稿或筆記。');
 }
 $('#mAsk').addEventListener('click',()=>setMode('ask'));
+$('#lenses').addEventListener('click',e=>{const b=e.target.closest('.lens');if(!b)return;const i=+b.dataset.l;
+  if(lensSel.includes(i))lensSel=lensSel.filter(x=>x!==i);else{if(lensSel.length>=3)lensSel.shift();lensSel.push(i)}renderLenses()});
 $('#mLearn').addEventListener('click',()=>setMode('learn'));
 
 /* ---------- library context for ask ---------- */
 function libContext(){
   const L=items.filter(i=>kind(i)==='learn'&&!i.sample).slice(-25).map(i=>`《${i.r.title}》${i.r.summary}｜模型：${arr(i.r.models).map(m=>m.name).join('、')}｜重點：${arr(i.r.ideas).map(x=>x.point).join('；')}`);
   let s='',out=[];for(const l of L.reverse()){if((s+l).length>7000)break;s+=l;out.push(l)}
+  return out.join('\n');
+}
+function grams(t){const g=new Set();t=String(t||'').toLowerCase().replace(/\s+/g,'');for(let i=0;i<t.length-1;i++)g.add(t.slice(i,i+2));return g}
+function kbContext(q){
+  if(!kb.length)return '';
+  const qg=grams(q);
+  const sc=kb.map((k,i)=>{const g=grams(k.title+k.fact+k.lesson+arr(k.models).join('')+arr(k.tags).join(''));let s=0;qg.forEach(x=>{if(g.has(x))s++});return [s+(i<6?1.5:0),k]});
+  sc.sort((a,b)=>b[0]-a[0]);
+  let out=[],n=0;for(const [s,k] of sc.slice(0,14)){const l=`[${k.date}｜${k.cat}] ${k.title}：${k.fact} 道理：${k.lesson}（${arr(k.models).join('、')}）`;if(n+l.length>6000)break;n+=l.length;out.push(l)}
   return out.join('\n');
 }
 const pastAsk=()=>items.filter(i=>kind(i)==='ask'&&!i.sample).slice(-8).map(i=>`- ${i.r.title}：${i.r.recommendation||''}`).join('\n');
@@ -293,23 +347,23 @@ ${ctx?'使用者的情境：'+ctx:''}
 2. 提出 3 個最能改變答案的追問，每題附一句「為什麼要問」，並給 2～4 個常見選項讓他快速點選（他也可以自己寫）。
 只輸出 JSON：{"restated":"","questions":[{"q":"","why":"","choices":[""]}]}`;
 
-const P_SOLVE=(p,ctx,qa,lib,past)=>`你是查理·蒙格式的多元思維模型顧問。用繁體中文（台灣用語），直接、具體、敢下結論，不要說空話。
+const P_SOLVE=(p,ctx,qa,lib,past,lens,kbt)=>`你是查理·蒙格式的多元思維模型顧問。用繁體中文（台灣用語），直接、具體、敢下結論，不要說空話。
 使用者的問題：
 """${p}"""
-${ctx?'使用者的情境：'+ctx+'\n':''}${qa?'追問與回答：\n'+qa+'\n':''}${lib?'\n使用者從影片／Podcast 學過的內容（相關才引用，標明出處標題）：\n'+lib+'\n':''}${past?'\n他之前問過的問題（參考他的狀況，不必提）：\n'+past+'\n':''}
+${ctx?'使用者的情境：'+ctx+'\n':''}${qa?'追問與回答：\n'+qa+'\n':''}${lib?'\n使用者從影片／Podcast 學過的內容（相關才引用，標明出處標題）：\n'+lib+'\n':''}${past?'\n他之前問過的問題（參考他的狀況，不必提）：\n'+past+'\n':''}${kbt?'\n知識庫（每天收集的科技、電子、財經、書籍、時事，相關才用；用到時在 from_library 標出標題）：\n'+kbt+'\n':''}${lens?'\n使用者指定用這些角度分析（每個角度都要在 lenses 裡出現至少一次，discipline 寫該人物／書名，並在 recommendation 綜合它們的意見；若意見衝突要點出）：\n'+lens+'\n':''}
 思維模型清單（name 必須和清單完全一樣；清單外最多 1 個）：
 ${LIST}
 
 要求：
 - real_problem：真正的問題是什麼，一句話。
 - assumptions：2～4 個他可能沒察覺、但會影響答案的隱藏假設。
-- lenses：5～7 個模型，來自至少 4 個不同學科。insight 寫這個模型看這個問題看到什麼（要扣著他的細節，不要教科書定義）；so 寫因此該怎麼做。若有幾股力量同向疊加（Lollapalooza），點出來。
+- lenses：5～7 個模型，來自至少 4 個不同學科（指定角度的條目可以用該人物的核心概念當 name）。insight 寫這個模型看這個問題看到什麼（要扣著他的細節，不要教科書定義）；so 寫因此該怎麼做。若有幾股力量同向疊加（Lollapalooza），點出來。
 - inversion：3～5 條「怎麼做一定會搞砸」。
 - options：2～4 個可行選項，pros、cons、cost（機會成本）、ev（用期望值角度一句話評估：機率×結果，可以估數字），score 1～10。分數最高的就是推薦。
 - recommendation：你的結論，2～3 句，說清楚選哪個、為什麼。
 - steps：3～5 個下一步，do 具體、when 期限、measure 怎麼知道有效。
 - kill：2～3 條「出現這些訊號就停下或改方向」。
-- from_library：有用到學過的內容才填 [{"title":"","lesson":"這次怎麼用上"}]，沒有就空陣列。
+- from_library：有用到學過的內容或知識庫才填 [{"title":"","lesson":"這次怎麼用上"}]，沒有就空陣列。
 - doubts：2～3 條資訊不足、需要他自己查證的地方。
 - followups：3 個值得繼續追問的問題（用他的口吻）。
 - title：10 字內的問題標題。
@@ -383,9 +437,10 @@ async function solve(useAnswers){
   const {p,ctx,r}=pending;
   const qa=useAnswers?arr(r.questions).map((q,i)=>{const a=($('#ans'+i)?.value||'').trim();return a?`問：${q.q}\n答：${a}`:''}).filter(Boolean).join('\n'):'';
   try{
-    const out=await call(P_SOLVE(p,ctx,qa,libContext(),pastAsk()),{modelTier:'complex'},'多角度深入分析中，約需 30～90 秒');
+    const lens=lensSel.map(i=>`${LENSES[i][0]}《${LENSES[i][1]}》：${LENSES[i][2]}`).join('\n');
+    const out=await call(P_SOLVE(p,ctx,qa,libContext(),pastAsk(),lens,kbContext(p+' '+qa+' '+ctx)),{modelTier:'complex'},'多角度深入分析中，約需 30～90 秒');
     if(!out||!out.recommendation)throw {message:'回傳格式不對，請再試一次。'};
-    const it={id:'q'+Date.now().toString(36),kind:'ask',created:Date.now(),problem:p,ctx,qa,restated:r.restated,r:out,st:{},chat:[]};
+    const it={id:'q'+Date.now().toString(36),kind:'ask',created:Date.now(),problem:p,ctx,qa,lenses:lensSel.map(i=>LENSES[i][0]),restated:r.restated,r:out,st:{},chat:[]};
     items.push(it);cur=it;pending=null;renderAll();persist(it);$('#status').textContent='完成，已存到收藏庫。可以在結果下方繼續追問。';goResult();
   }catch(err){$('#status').textContent=errMsg(err)}
 }
@@ -433,7 +488,8 @@ async function followUp(text){
 原始問題：${cur.problem}
 ${cur.ctx?'情境：'+cur.ctx:''}
 ${cur.qa?'追問回答：'+cur.qa:''}
-你先前的分析（JSON）：${JSON.stringify(cur.r).slice(0,9000)}`;
+你先前的分析（JSON）：${JSON.stringify(cur.r).slice(0,9000)}
+${kb.length?'可參考的知識庫（相關才用）：\n'+kbContext(cur.problem+' '+text).slice(0,3000):''}`;
   const msgs=[{role:'user',content:sys+'\n\n（以上是背景。接下來是使用者的追問。）\n\n'+(cur.chat.length?'':text)}];
   if(cur.chat.length){msgs.push({role:'assistant',content:'好，我記得這個問題和分析，請說。'});cur.chat.forEach(m=>msgs.push({role:m.role,content:m.content}));msgs.push({role:'user',content:text})}
   cur.chat.push({role:'user',content:text});
@@ -514,6 +570,16 @@ function renderLib(){
       <div class="bar" aria-hidden="true"><span style="width:${c[2]/n*100}%;background:var(--ink)"></span><span style="width:${c[1]/n*100}%;background:var(--brick)"></span><span style="width:${c[3]/n*100}%;background:var(--mute)"></span></div></div>
       <div class="row"><button type="button" data-open="${esc(it.id)}">打開</button><button type="button" data-del="${esc(it.id)}">刪除</button></div></div>`}).join('');
 }
+function renderKB(){
+  const cats={};kb.forEach(k=>cats[k.cat]=(cats[k.cat]||0)+1);
+  const days=new Set(kb.map(k=>k.date)).size;
+  $('#kbstats').innerHTML=`<div><b>${kb.length}</b><span>則知識</span></div><div><b>${days}</b><span>天</span></div>`+Object.entries(cats).map(([c,n])=>`<div><b>${n}</b><span>${esc(c)}</span></div>`).join('');
+  const q=$('#kq').value.trim().toLowerCase();
+  const list=kb.filter(k=>!q||JSON.stringify(k).toLowerCase().includes(q)).slice(0,q?60:12);
+  $('#kbl').innerHTML=list.length?list.map(k=>`<div class="kbi"><h4><em>${esc(k.cat)}</em>${esc(k.title)}</h4><p class="m">${esc(k.date)} · ${esc(k.source)} · ${arr(k.models).map(esc).join('、')}</p><p>${esc(k.fact)}</p><p><strong>道理：</strong>${esc(k.lesson)}</p>${k.use?`<p><strong>怎麼用：</strong>${esc(k.use)}</p>`:''}${/^https:\/\//.test(k.url||'')?`<a href="${esc(k.url)}" target="_blank" rel="noopener">原文</a>`:''}</div>`).join('')+(q||kb.length<=12?'':`<p class="hint">只顯示最新 12 則，搜尋可找全部。</p>`)
+   :`<p class="empty">${kb.length?'找不到符合的知識。':'知識庫還是空的，每天中午會自動加入。'}</p>`;
+}
+$('#kq').addEventListener('input',renderKB);
 function renderAll(){renderResult();renderLat();renderLib()}
 
 /* ---------- events ---------- */
@@ -571,7 +637,7 @@ const DEMO_LEARN={id:'demo-learn',kind:'learn',created:Date.now(),sample:true,ur
 $('#demo').addEventListener('click',()=>{cur=mode==='ask'?DEMO_ASK:DEMO_LEARN;pending=null;renderResult();renderLat();goResult()});
 
 /* ---------- init ---------- */
-items=lsLoad();setMode('ask');renderAll();
+items=lsLoad();setMode('ask');renderLenses();renderAll();renderKB();
 (async()=>{
   if(!window.claude)return;
   sample=await claude.use('sample');
@@ -594,6 +660,8 @@ items=lsLoad();setMode('ask');renderAll();
     items=remote.concat(localOnly);lsSave();localOnly.forEach(persist);
     if(cur&&!cur.sample)cur=items.find(x=>x.id===cur.id)||cur;
     renderLat();renderLib();
+    try{const ks=await db.collection('kb').get();const all=[];ks.docs.forEach(d=>{const x=d.data();arr(x.items).forEach(it=>all.push({...it,date:it.date||x.date||d.id}))});
+      all.sort((a,b)=>String(b.date).localeCompare(String(a.date)));kb=all;renderKB()}catch(e){}
     $('#libnote').textContent='收藏庫存在你的帳號裡，只有你看得到，換裝置也在。讀過的內容會成為問問題時的參考資料。';
   }catch(e){done=true;clearTimeout(to)}
 })();

@@ -1660,17 +1660,16 @@ def strategy_html(M):
     fw = [f for f in (STRAT.get("forward") or []) if f.get("n")][-6:]
     if fw:
         P.append("<p class='small'>上幾次機制的「預期 vs 之後真實」：%s</p>" % h("；".join("%s %s 預期 %s%% → 真實 %d 筆 %.0f%%" % (f["date"][5:], f["state"], f.get("expected"), f["n"], f["win"]) for f in fw)))
-    P.append("<table><tr><th>大盤</th><th>本週做法</th><th>挑選期成績</th><th>最近驗證</th><th>說明</th></tr>")
     for st in ("多頭", "震盪", "空頭"):
         pol = policy(st); S_ = (STRAT.get("stats") or {}).get(st) or {}
         tr, va = S_.get("train") or {}, S_.get("valid") or {}
         how = ("分數 ≥%d、連續漲停 ≤%d 根、%s、隔天 +%d%% 停利%s" % (pol["min_score"], pol["max_streak"], "要破一年新高" if pol["need_high"] else "不必破新高",
                round(pol["tp"] * 100), "（減量）" if st == "震盪" else "")) if pol["on"] else "不出手"
-        f = lambda x: ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (x["n"], x["win"], x["avg"])) if x.get("n") else "—"
-        P.append("<tr%s><td><b>%s</b>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='small'>%s</td></tr>" % (
-            " style='background:#fff8e1'" if st == st_now else "", st, "（今天）" if st == st_now else "", h(how),
-            f(tr) if st != "空頭" else "—", f(va) if st != "空頭" else "—", h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else ""))))
-    P.append("</table>")
+        f = lambda x: ("%d 筆、勝率 <b>%.0f%%</b>、平均 %+.2f%%" % (x["n"], x["win"], x["avg"])) if x.get("n") else "—"
+        stats = ("回測 %s<br>最近驗證 %s" % (f(tr), f(va))) if st != "空頭" else ""
+        P.append("<div style='margin:8px 0;padding:8px 10px;border-radius:8px;background:%s'><b class='state-%s'>%s</b>%s　%s<div class='small'>%s</div><div class='small'>%s</div></div>" % (
+            "#fff8e1" if st == st_now else "#f6f7f9", st, st, "（今天）" if st == st_now else "", h(how), stats,
+            h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else ""))))
     mon = STRAT.get("monthly") or {}
     months = sorted(set(m for st in mon for m in mon[st]))[-12:]
     if months:

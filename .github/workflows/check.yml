@@ -41,6 +41,7 @@ jobs:
                   if f == "":
                       for k in ("本週機制", "我的投資組合", "長線觀察名單"):
                           if k not in body: bad.append("首頁沒有「%s」" % k)
+                      info.append("股張選單=%s" % ("股（零股）" in body))
                       info.append("首頁區塊：本週機制=%s 我的投資組合=%s 長線觀察名單=%s" % ("本週機制" in body, "我的投資組合" in body, "長線觀察名單" in body))
               if f == "data.json":
                   d = json.loads(body); n = len(d.get("stocks", []))

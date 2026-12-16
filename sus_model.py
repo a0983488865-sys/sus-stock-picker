@@ -3397,20 +3397,32 @@ def run_backtest(days=60, workers=4, outdir=None):
     codes = [c for c in snap if is_stock(c)]
     tw, _ = _yahoo("%5ETWII", "2y", "1d")
     # 倖存者偏差：回測第一天有掛牌、今天已不在清單上的（下市、停止交易）也要納入
-    gone = {}
+    gone = {}; quiet = {}
     try:
         d0_ = tw[-(days + 1)]["d"] if len(tw) > days else tw[0]["d"]
-        gone = {c: v for c, v in listed_on(d0_).items() if c not in snap}
-        log("回測首日 %s 掛牌、現在已不在清單的普通股 %d 檔：%s" % (d0_, len(gone), "、".join("%s%s" % (c, v[1]) for c, v in sorted(gone.items()))))
+        first = listed_on(d0_)
+        # 今天行情只列出今天有成交的；用最近交易日的完整掛牌清單分開「今天沒成交」和「已下市或停止交易」
+        last = {}
+        for b_ in reversed(tw[-3:]):
+            try:
+                last = listed_on(b_["d"]); break
+            except Exception:
+                pass
+        quiet = {c: v for c, v in last.items() if c not in snap}
+        gone = {c: v for c, v in first.items() if c not in snap and c not in last}
+        log("今天沒成交、仍掛牌的普通股 %d 檔（一併納入）" % len(quiet))
+        log("回測首日 %s 掛牌、現在已下市或停止交易的普通股 %d 檔：%s" % (d0_, len(gone), "、".join("%s%s" % (c, v[1]) for c, v in sorted(gone.items()))))
+        if not last:
+            log("⚠ 抓不到最近交易日的完整掛牌清單：上面的名單也包含今天只是沒成交的股票")
     except Exception as ex_:
         d0_ = None
         log("⚠ 抓不到回測首日的掛牌清單，這次沒有納入已下市的股票（%s）" % str(ex_)[:80])
-    codes += sorted(gone)
-    log("股票池 %d 檔（現在掛牌的普通股 %d ＋ 期間下市或停止交易 %d）" % (len(codes), len(codes) - len(gone), len(gone)))
+    codes += sorted(quiet) + sorted(gone)
+    log("股票池 %d 檔（今天有成交的普通股 %d ＋ 今天沒成交 %d ＋ 期間下市或停止交易 %d）" % (len(codes), len(codes) - len(gone) - len(quiet), len(quiet), len(gone)))
     gone_src = {}
     def job(code):
         s = snap.get(code)
-        hint = s["mkt"] if s else (gone.get(code) or ("TW",))[0]
+        hint = s["mkt"] if s else (gone.get(code) or quiet.get(code) or ("TW",))[0]
         for mk in (["TWO", "TW"] if hint == "TWO" else ["TW", "TWO"]):
             try:
                 bars, _ = _yahoo("%s.%s" % (code, mk), "2y", "1d")
@@ -3426,7 +3438,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                 except Exception:
                     dec = {}
                 gone_src[code] = "Yahoo" if code in gone else None
-                return code, (s or {}).get("name") or (gone.get(code) or (0, code))[1], bars, mb, dec
+                return code, (s or {}).get("name") or (gone.get(code) or quiet.get(code) or (0, code))[1], bars, mb, dec
             except Exception:
                 pass
         if code in gone and d0_:

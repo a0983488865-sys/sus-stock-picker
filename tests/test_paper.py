@@ -292,5 +292,51 @@ check("空頭實驗室：上次第一名的事後檢討只算之後的日子", f
 m.STRAT = dict(_st, bear_lab=[{k: x[k] for k in ("name", "side", "train", "valid", "lb", "pass")} for x in lab], bear_pick=None)
 check("本週機制卡片顯示空頭實驗室", "空頭實驗室" in m.strategy_html({"state": "空頭"}) and "做多：" in m.strategy_html({"state": "空頭"}))
 m.STRAT = {}
+
+# 融資、成交金額解析（證交所格式）
+_u = []
+def _fk(u, tries=3, wait=1.0, timeout=25):
+    _u.append(u)
+    if "MI_MARGN" in u: return {"tables": [{"data": [["融資(交易單位)", "1", "2", "3", "4", "5"], ["融資金額(仟元)", "1", "2", "3", "420,000,000", "410,000,000"]]}]}
+    return {"data": [["115/12/16", "1", "650,000,000,000", "1", "36500", "1"]]}
+m.http_json = _fk
+_H = m.fetch_market_hist(D(2026, 12, 16), dict(margin={"2025-01-01": 1.0}, turnover={}))
+check("融資餘額 4,100 億、成交金額 6,500 億、舊資料清掉、網址正確", _H["margin"] == {"2026-12-16": 4100.0} and _H["turnover"] == {"2026-12-16": 6500.0} and _u[1].endswith("date=20261201&response=json"))
+# 轉多預警：融資比一年高點少 15% 以上＋站回月線才成立
+H_ = dict(margin={"2026-03-06": 6000.0, "2026-10-02": 6400.0, "2026-12-15": 4180.0},
+          turnover={(D(2026, 1, 1) + datetime.timedelta(days=k)).isoformat(): (14000.0 if k < 200 else 6000.0) for k in range(349)})
+T_ = m.turn_alert(dict(taiex=36102, taiex_ma20=39024), H_, D(2026, 12, 15))
+check("轉多預警：融資 -35% 洗清但沒站回月線 → 準備中、未成立", T_["washed"] and not T_["on"] and abs(T_["m_dd"] + 34.7) < 0.2)
+check("轉多預警：量縮比例算得出來", T_["tr"] is not None and T_["tr"] < 0.7)
+check("轉多預警卡片顯示只差站回月線", "只差指數站回月線" in m.turn_html(T_, "空頭"))
+T_ = m.turn_alert(dict(taiex=39500, taiex_ma20=39024), H_, D(2026, 12, 15))
+check("轉多預警：站回月線 → 成立", T_["on"] and "轉多預警成立" in m.turn_html(T_, "震盪"))
+H2 = dict(margin={"2026-10-02": 6400.0, "2026-12-15": 6000.0}, turnover={})
+check("轉多預警：融資只少 6% 不成立", not m.turn_alert(dict(taiex=39500, taiex_ma20=39024), H2, D(2026, 12, 15))["on"])
+check("轉多預警：一年前的融資高點不算", not m.turn_alert(dict(taiex=39500, taiex_ma20=39024), dict(margin={"2025-06-01": 9000.0, "2026-12-15": 6000.0}, turnover={}), D(2026, 12, 15))["washed"])
+# T 組：預警成立且非多頭 → 照多頭濾網記收漲停股，隔天結算
+m.STRAT = dict(policy={"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04)})
+def EV(code, sc, lu=True, streak=1, h=110, l=101, c=110):
+    return dict(code=code, name="測" + code, score=sc, verdict="觀察", disp=None,
+                I=dict(limit_up=lu, date=D(2026, 12, 17), lu_streak=streak, new_high_250=False, left_mountain=False, c=c, h=h, l=l, v=1e6))
+evs = [EV("1111", 80), EV("2222", 50), EV("3333", 90, streak=5), EV("4444", 70, lu=False), EV("5555", 60, h=110, l=110)]
+m.BARS.clear(); m.BARS["1111"] = [bar(D(2026, 12, 17), 101, 110, 101, 110)]
+fake_net(new_ledger([]), dict(date="2026-12-17", picks=[], picks_r=[]))
+led = m.update_paper(evs, D(2026, 12, 17), "空頭", turn_on=True)
+T1 = [o for o in led["orders"] if o.get("mode") == "T"]
+check("T 組只記符合多頭濾網的收漲停股（分數、連漲停、要收漲停）", sorted(o["code"] for o in T1) == ["1111", "5555"])
+check("T 組一字鎖死記成未成交、停利用多頭 +4%", next(o for o in T1 if o["code"] == "5555")["st"] == "unfilled" and all(o["tp"] == 0.04 for o in T1))
+led2 = m.update_paper(evs, D(2026, 12, 17), "多頭", turn_on=True)
+check("模型已是多頭時 T 組不記", not any(o.get("mode") == "T" for o in led2["orders"]))
+led3 = m.update_paper(evs, D(2026, 12, 17), "空頭", turn_on=False)
+check("預警沒成立時 T 組不記", not any(o.get("mode") == "T" for o in led3["orders"]))
+m.BARS["1111"].append(bar(D(2026, 12, 18), 111, 115, 108, 112))
+o1 = dict(next(o for o in T1 if o["code"] == "1111"))
+fake_net(new_ledger([o1]), dict(date="2026-12-18", picks=[], picks_r=[]))
+led4 = m.update_paper([], D(2026, 12, 18), "空頭")
+o1 = next(o for o in led4["orders"] if o["code"] == "1111")
+check("T 組隔天碰到 +4%% 賣在 %s" % m.round_down_tick(110 * 1.04), o1["st"] == "closed" and abs(o1["sell"] - m.round_down_tick(110 * 1.04)) < 1e-9)
+check("模擬單區顯示 T 組", "T 轉多預警試跑" in m.paper_html(led4))
+m.STRAT = {}
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

@@ -1149,7 +1149,7 @@ def next_bar(bars, d):
 
 PAPER_S_MAX = 5   # 做空試跑每天最多幾檔
 
-def update_paper(evals, sdate, state=None):
+def update_paper(evals, sdate, state=None, turn_on=False):
     try:
         led = http_json(PAGES_URL + "paper.json", tries=2)
         if not isinstance(led, dict) or "orders" not in led:
@@ -1234,7 +1234,7 @@ def update_paper(evals, sdate, state=None):
             except Exception:
                 continue
         d0 = datetime.date.fromisoformat(o["d0"])
-        b1 = next_bar(bars, d0) if o.get("mode") not in ("A", "AR", "S") else next((b for b in bars if b["d"] == d0), None)
+        b1 = next_bar(bars, d0) if o.get("mode") not in ("A", "AR", "S", "T") else next((b for b in bars if b["d"] == d0), None)
         if not b1 or b1["d"] > today:
             continue
         if o["st"] == "pending":
@@ -1326,6 +1326,19 @@ def update_paper(evals, sdate, state=None):
                                       st="filled", sell=e["I"]["c"], mode="S"))
         if sh:
             log("模擬單S：今天做空試跑 %s" % "、".join("%s %s" % (e["code"], e["name"]) for e in sh[:PAPER_S_MAX]))
+    # T 轉多預警試跑（2026-12-16 起）：預警成立、但模型還不是多頭時，照「多頭」的濾網挑收漲停股，收盤買、隔天照多頭停利賣
+    if turn_on and state != "多頭":
+        PB = dict(DEFAULT_POLICY, **((STRAT.get("policy") or {}).get("多頭") or {}))
+        tk = [e for e in evals if e["I"].get("limit_up") and e["I"]["date"] == today and not e.get("disp")
+              and e["score"] >= PB["min_score"] and e["I"].get("lu_streak", 0) <= PB["max_streak"]
+              and (e["I"].get("new_high_250") or not PB["need_high"]) and not e["I"].get("left_mountain")]
+        tk.sort(key=lambda e: -e["score"])
+        for e in tk[:SAT_MAXN]:
+            I = e["I"]
+            o_ = dict(d0=str(today), d1=str(today), code=e["code"], name=e["name"], ref=I["c"], lim=None, sc=e["score"], mode="T", tp=PB["tp"])
+            o_.update(st="unfilled", note="一字鎖死買不到") if I["h"] <= I["l"] else o_.update(st="filled", buy=I["c"])
+            led["orders"].append(o_)
+        log("模擬單T（轉多預警試跑）：%s" % ("、".join("%s %s %d分" % (e["code"], e["name"], e["score"]) for e in tk[:SAT_MAXN]) or "今天沒有符合多頭濾網的收漲停股"))
     # 新記的 A/AR/B 單記下本週機制的停利 %（之後換機制也不影響已經記的單）
     _tp = policy(state if state in ("多頭", "震盪") else "多頭")["tp"]
     for o in led["orders"]:
@@ -1347,7 +1360,7 @@ def update_paper(evals, sdate, state=None):
         return dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
                     tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled"]) / len(tried) * 100) if tried else 0)
-    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR"); led["summaryS"] = summ("S")
+    led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR"); led["summaryS"] = summ("S"); led["summaryT"] = summ("T")
     # A 組分開統計：中午清單當下「漲停鎖死（委賣 0）」vs 沒鎖死（2026-12-11 起才有這個欄位）
     for key, md, flag in (("summaryA_lock", "A", True), ("summaryA_open", "A", False), ("summaryAR_lock", "AR", True), ("summaryAR_open", "AR", False)):
         cl_ = [o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and "lock" in o and bool(o["lock"]) == flag]
@@ -1362,7 +1375,7 @@ def update_paper(evals, sdate, state=None):
             log("0050 同期：%s → %s %+.2f%%" % (b0["d"], eb[-1]["d"], led["etf"]["ret"]))
     except Exception as ex:
         log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
-    for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"]), ("做空S", led["summaryS"])):
+    for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"]), ("做空S", led["summaryS"]), ("轉多預警T", led["summaryT"])):
         log("模擬單%s：已結算 %d 筆，勝率 %s，平均 %+.2f%%" % (k, S["n"], ("%.0f%%" % (S["win"] * 100 / S["n"])) if S["n"] else "-", S["avg"]))
     for k in ("summaryA_lock", "summaryAR_lock"):
         S = led.get(k) or {}
@@ -1378,7 +1391,7 @@ def paper_html(led):
     tps = "、".join("%s +%d%%" % (st, round(policy(st)["tp"] * 100)) for st in ("多頭", "震盪") if policy(st)["on"]) or "目前不出手"
     P.append("<p class='small'>每組都是同金額、已扣手續費和稅。隔天停利照「本週機制」（現在 %s；12/16 以前是 +6%%）。從 %s 開始累積。</p>" % (h(tps), h(str(led.get("start", "")))))
     P.append("<div class='lst'>")
-    for lab, G in (("A 尾盤版", SA), ("A 震盪減量", SR), ("B 收盤後版", S), ("C 波段試跑", SC), ("S 做空試跑", SS)):
+    for lab, G in (("A 尾盤版", SA), ("A 震盪減量", SR), ("B 收盤後版", S), ("C 波段試跑", SC), ("S 做空試跑", SS), ("T 轉多預警試跑", led.get("summaryT") or {})):
         if G.get("n"):
             P.append("<div><span><b>%s</b><br><span class='small'>%d 筆、勝率 %.0f%%</span></span><span>平均 <b>%s</b>%s</span></div>" % (
                 lab, G["n"], G["win"] * 100 / G["n"], pct_html(G["avg"]), ("<br><span class='small'>累積 %+.1f%%</span>" % G["tot"]) if G.get("tot") is not None else ""))
@@ -1425,6 +1438,9 @@ def paper_html(led):
     P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本約 0.67%%。"
              "回測 240 天的空頭日：勝率 72%%、平均每筆 +2.9%%、隔天軋空（漲停）6%%；但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>" % (
         round(PAPER_TP * 100), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
+    ST = led.get("summaryT") or {}
+    P.append("<p><b>T 轉多預警試跑</b>（12/16 起）：「轉多預警」成立（融資比一年高點少 15%%＋指數站回月線）但模型還不是多頭時，照多頭的分數門檻和濾網挑收漲停股，收盤買、隔天照多頭停利賣，每天最多 %d 檔。用來驗證提早轉多對選股有沒有幫助。%s</p>" % (
+        SAT_MAXN, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (ST["n"], ST["win"] * 100 / ST["n"], ST["avg"], ST["tot"])) if ST.get("n") else "還沒有結算的單（要等預警成立）。"))
     P.append("</details>")
     pend = [o for o in led["orders"] if o["st"] in ("pending", "filled")]
     if pend:
@@ -1487,7 +1503,7 @@ function show(){
   if(!hits.length&&!eh.length){box.textContent='找不到 '+q+'（可能今天成交太少或代號錯誤）';return}
   const eHtml=eh.map(([c,a])=>{const p=a[2];return '<div class="card"><b style="font-size:18px">'+esc(c)+' '+esc(a[0])+'</b> 收 '+esc(a[1])+
    (p==null?'':' <span class="'+(p>0?'up':p<0?'dn':'')+'">'+(p>0?'+':'')+esc(p)+'%</span>')+' <span class="tag t-no">ETF</span>'+
-   '<div class="small">ETF 不套用選股評分（書中規則是挑個股）。'+(/^00\d+R$/.test(c)?'這是反向 ETF：大盤跌它漲，適合 0050 跌破 200 日線時短期避險，長抱會耗損。':'')+'可以加進「我的投資組合」追蹤。</div></div>';}).join('');
+   '<div class="small">ETF 不套用選股評分（書中規則是挑個股）。'+(/^00\\d+R$/.test(c)?'這是反向 ETF：大盤跌它漲，適合 0050 跌破 200 日線時短期避險，長抱會耗損。':'')+'可以加進「我的投資組合」追蹤。</div></div>';}).join('');
   box.innerHTML=hits.map(d=>'<div class="card"><b style="font-size:18px">'+esc(d.code)+' '+esc(d.name)+'</b> 收 '+esc(d.c)+
    ' <span class="'+(d.p>0?'up':d.p<0?'dn':'')+'">'+(d.p>0?'+':'')+esc(d.p)+'%</span> <span class="tag '+(vc[d.v]||'t-no')+'">'+esc(d.v)+'</span> '+esc(d.s)+' 分'+
    ul('加分理由',d.r)+ul('排除（避開）',d.x,'ex')+ul('注意',d.w,'warn')+ul('買點（明天）',d.b)+
@@ -1548,7 +1564,7 @@ function adviseCore(h,d){
   return d.c>=D.core.m200 ? [['hold','0050 在 200 日線（'+D.core.m200.toFixed(2)+'）之上：核心續抱']]
                           : [['sell','0050 跌破 200 日線（'+D.core.m200.toFixed(2)+'）：可考慮核心暫時轉現金，站回再買回']];
 }
-function kind(h){return (h.k==='hedge'||/^00\d+R$/.test(h.code||''))?'hedge':(h.k||'short')}
+function kind(h){return (h.k==='hedge'||/^00\\d+R$/.test(h.code||''))?'hedge':(h.k||'short')}
 function adviseHedge(h,d){
   const out=[];
   if(D.core&&D.core.m200&&D.core.p){
@@ -1605,10 +1621,10 @@ function render(){
   box.innerHTML=sum+'<div class="grid">'+rows.map(x=>x.html).join('')+'</div>';
 }
 document.getElementById('hadd').addEventListener('click',()=>{
-  const c=document.getElementById('hc').value.trim().toUpperCase().replace(/\s+/g,''), p=parseFloat(document.getElementById('hp').value), q=Math.round(parseFloat(document.getElementById('hq').value||'0')*(+document.getElementById('hu').value||1));
+  const c=document.getElementById('hc').value.trim().toUpperCase().replace(/\\s+/g,''), p=parseFloat(document.getElementById('hp').value), q=Math.round(parseFloat(document.getElementById('hq').value||'0')*(+document.getElementById('hu').value||1));
   const k=document.getElementById('hk').value, eps=parseFloat(document.getElementById('he').value);
   if(!c||!(p>0)||!(q>0)){alertBox('請輸入代號、買進價和數量（右邊選「股」或「張」）');return}
-  const o={code:c,p:p,q:q,k:(c==='0050'?'core':(/^00\d+R$/.test(c)?'hedge':k)),t:new Date().toLocaleDateString()}; if(eps>0) o.eps=eps;
+  const o={code:c,p:p,q:q,k:(c==='0050'?'core':(/^00\\d+R$/.test(c)?'hedge':k)),t:new Date().toLocaleDateString()}; if(eps>0) o.eps=eps;
   H.push(o); save(); render();
   ['hc','hp','hq','he'].forEach(x=>document.getElementById(x).value='');
 });
@@ -1979,7 +1995,7 @@ def long_html(longs, nchk, F):
 
 def site_nav(page):
     """頂端快速跳轉（手機上滑來滑去找區塊很累）：只列頁面上真的有的區塊"""
-    items = [("g0", "買進候選"), ("g1", "觀察"), ("strategy", "本週機制"), ("search", "查股"), ("portfolio", "我的持股"),
+    items = [("g0", "買進候選"), ("g1", "觀察"), ("turn", "轉多預警"), ("strategy", "本週機制"), ("search", "查股"), ("portfolio", "我的持股"),
              ("long", "長線名單"), ("paper", "模擬單"), ("intraday.html", "盤中版")]
     out = []
     for k, t in items:
@@ -1988,6 +2004,104 @@ def site_nav(page):
         elif "id='%s'" % k in page:
             out.append("<a href='#%s'>%s</a>" % (k, t))
     return "<nav class='nav'>%s</nav>" % "".join(out)
+
+
+# ---------------------------------------------------------------- 轉多預警（2026-12-16 研究）
+# 2013~2026 回測：融資比一年高點少 15% 以上、而且加權指數站回月線 → 之後 20 天上漲比例 87%~100%，
+# 平均比「站上月線和季線」（模型的多頭）早 11~16 天；用它提早進場，2013-20 和 2021-26 兩段年化都比較好。
+# 提早轉空的訊號（融資急增、高檔量縮、外資賣超、跌破月線）兩段都沒有比較好，所以不做。
+# 只當預警＋模擬單 T 組試跑，不改買進規則。
+MARKET_HIST_PATH = os.path.join(HERE, "data", "market_hist.json")
+TURN_MARGIN_DD = -15.0       # 融資比一年高點少幾 % 算「融資洗清」
+TURN_VOL_SHRINK = 0.7        # 20 日均成交值 ÷ 一年內最高（只當參考）
+
+def load_market_hist():
+    try:
+        with open(MARKET_HIST_PATH, encoding="utf-8") as f:
+            H = json.load(f)
+        if isinstance(H, dict):
+            H.setdefault("margin", {}); H.setdefault("turnover", {})
+            return H
+    except Exception:
+        pass
+    return dict(margin={}, turnover={})
+
+def fetch_market_hist(sdate, H=None):
+    """今天的融資餘額（證交所 MI_MARGN，億）和本月每日成交金額（FMTQIK，億），併進歷史；只留 420 天"""
+    H = H or load_market_hist()
+    d = str(sdate)
+    try:
+        j = http_json("https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date=%s&selectType=MS&response=json" % d.replace("-", ""), tries=2)
+        for t in (j.get("tables") or [j]):
+            for row in (t.get("data") or []):
+                if row and "融資金額" in str(row[0]) and num(row[5]):
+                    H["margin"][d] = round(num(row[5]) / 1e5, 1)
+    except Exception as ex:
+        log("⚠ 融資餘額抓取失敗：%s" % str(ex)[:80])
+    try:
+        j = http_json("https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date=%s01&response=json" % d.replace("-", "")[:6], tries=2)
+        for row in (j.get("data") or []):
+            y, m, dd = str(row[0]).strip().split("/")
+            k = datetime.date(int(y) + 1911, int(m), int(dd)).isoformat()
+            if num(row[2]):
+                H["turnover"][k] = round(num(row[2]) / 1e8, 1)
+    except Exception as ex:
+        log("⚠ 成交金額抓取失敗：%s" % str(ex)[:80])
+    cut = (datetime.date.fromisoformat(d) - datetime.timedelta(days=420)).isoformat()
+    for k in ("margin", "turnover"):
+        H[k] = {x: v for x, v in H[k].items() if x >= cut}
+    return H
+
+def turn_alert(M, H, sdate):
+    """回傳轉多預警的各項條件；on=融資洗清＋站回月線"""
+    d = str(sdate)
+    yr = (datetime.date.fromisoformat(d) - datetime.timedelta(days=365)).isoformat()
+    mg = sorted((k, v) for k, v in H.get("margin", {}).items() if yr <= k <= d)
+    T = dict(date=d, margin=None, m_hi=None, m_dd=None, t20=None, t20_hi=None, tr=None,
+             taiex=M.get("taiex"), ma20=M.get("taiex_ma20"), above20=None, washed=False, on=False)
+    if mg:
+        T["margin"] = mg[-1][1]; T["m_hi"] = max(v for _, v in mg)
+        T["m_dd"] = round((T["margin"] / T["m_hi"] - 1) * 100, 1) if T["m_hi"] else None
+    tv = [v for k, v in sorted(H.get("turnover", {}).items()) if k <= d]
+    if len(tv) >= 20:
+        t20s = [sum(tv[i - 19:i + 1]) / 20 for i in range(19, len(tv))][-250:]
+        T["t20"], T["t20_hi"] = round(t20s[-1]), round(max(t20s))
+        T["tr"] = round(t20s[-1] / max(t20s), 2)
+    if T["taiex"] and T["ma20"]:
+        T["above20"] = T["taiex"] >= T["ma20"]
+    T["washed"] = T["m_dd"] is not None and T["m_dd"] <= TURN_MARGIN_DD
+    T["on"] = bool(T["washed"] and T["above20"])
+    return T
+
+def turn_html(T, state):
+    h = html.escape
+    def ck(ok):
+        return "✅" if ok else ("❌" if ok is not None else "—")
+    if T.get("on") and state != "多頭":
+        head = "<b style='color:#c0392b'>🔔 轉多預警成立</b>：融資已洗清、指數站回月線。13 年回測這時之後 20 天大多上漲，比模型確認多頭平均早約兩週。"
+    elif T.get("on"):
+        head = "<b>轉多預警成立中</b>（模型已經是多頭）。"
+    elif T.get("washed"):
+        head = "<b>轉多預警：準備中</b>：融資已經洗清，<b>只差指數站回月線</b>。"
+    else:
+        head = "<b>轉多預警：未成立</b>。"
+    rows = [
+        (ck(T.get("washed")), "融資比一年高點少 %d%% 以上" % -TURN_MARGIN_DD,
+         ("現在 %s 億，一年高點 %s 億（%s%%）" % (format(round(T["margin"]), ","), format(round(T["m_hi"]), ","), "%+.1f" % T["m_dd"])) if T.get("m_dd") is not None else "資料不足"),
+        (ck(T.get("above20")), "加權指數站回月線",
+         ("指數 %s，月線 %s（%s）" % (format(round(T["taiex"]), ","), format(round(T["ma20"]), ","), "%+.1f%%" % ((T["taiex"] / T["ma20"] - 1) * 100))) if T.get("taiex") and T.get("ma20") else "資料不足"),
+        (ck(T["tr"] <= TURN_VOL_SHRINK) if T.get("tr") is not None else "—", "參考：成交量縮到一年高峰 %d 成以下" % round(TURN_VOL_SHRINK * 10),
+         ("20 日均 %s 億，一年內最高 %s 億（%.0f%%）" % (format(T["t20"], ","), format(T["t20_hi"], ","), T["tr"] * 100)) if T.get("tr") is not None else "資料不足"),
+    ]
+    P = ["<h2 id='turn'>轉多預警</h2><div class='card'><p>%s</p><div class='lst'>" % head]
+    for a, b, c in rows:
+        P.append("<div><span><b>%s %s</b><br><span class='small'>%s</span></span></div>" % (a, h(b), h(c)))
+    P.append("</div><details><summary>依據（2013～2026 回測）</summary><p class='small'>模型的多頭要指數站上月線和季線，13 年來底部之後平均 17～20 天才確認，指數已漲 12～15%。"
+             "「融資比一年高點少 15～20% 以上＋站回月線」出現時，20 天後上漲比例 87～100%，平均比模型早 11～16 天；用它提早進場，2013-20 年化 7.1%（模型 6.5%）、2021-26 年化 20.3%（模型 17.3%）。"
+             "但急殺型的底（2020/3、2024/8、2025/4）融資沒怎麼減，這個訊號抓不到。量縮只當參考（加不加差不多）。"
+             "提早轉空的訊號（融資急增、高檔量縮、外資賣超、跌破月線）都沒有比較好，所以沒做。<br>"
+             "<b>目前只是預警</b>：不改買進規則；預警成立時，模擬單 T 組照多頭規則試跑，累積成績夠了再決定要不要正式提早轉多。</p></details></div>")
+    return "".join(P)
 
 def run_site(outdir, workers=4):
     from concurrent.futures import ThreadPoolExecutor
@@ -2099,9 +2213,19 @@ def run_site(outdir, workers=4):
         log("MARKET_TURN date=%s prev=%s now=%s turned_bull=%s" % (sdate, prev_state, M["state"], "YES" if turned else "NO"))
     except Exception as ex:
         log("⚠ 大盤轉多偵測失敗：%s" % ex)
+    TA = {}
+    try:
+        MH = fetch_market_hist(sdate)
+        with open(os.path.join(outdir, "market_hist.json"), "w", encoding="utf-8") as f:
+            json.dump(MH, f, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        TA = turn_alert(M, MH, sdate)
+        log("TURN_ALERT date=%s on=%s 融資%s億（比一年高點 %s%%） 指數%s 月線%s 量%s" % (
+            sdate, "YES" if TA["on"] else "NO", TA.get("margin"), TA.get("m_dd"), fmt(TA.get("taiex")), fmt(TA.get("ma20")), TA.get("tr")))
+    except Exception as ex:
+        log("⚠ 轉多預警失敗：%s" % ex)
     led = {}
     try:
-        led = update_paper(evals, sdate, M.get("state"))
+        led = update_paper(evals, sdate, M.get("state"), turn_on=bool(TA.get("on")))
         with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:
             json.dump(led, f, ensure_ascii=False, separators=(",", ":"))
         ptxt = paper_html(led)
@@ -2116,11 +2240,25 @@ def run_site(outdir, workers=4):
         shtml = strategy_html(M)
     except Exception as ex:
         log("⚠ 本週機制區失敗：%s" % ex); shtml = ""
-    page = page.replace("<h2>大盤判斷</h2>", chtml + shtml + "<h2>大盤判斷</h2>", 1)
+    try:
+        thtml = turn_html(TA, M.get("state")) if TA else ""
+    except Exception as ex:
+        log("⚠ 轉多預警區失敗：%s" % ex); thtml = ""
+    page = page.replace("<h2>大盤判斷</h2>", chtml + thtml + shtml + "<h2>大盤判斷</h2>", 1)
     # 配置狀態變化通知（交給晚上的通知排程讀 log）
     try:
         mk = locals().get("mk") or dict(date=str(sdate), state=M["state"])
         mk["core"] = CORE_STATE.get("core"); mk["sat"] = CORE_STATE.get("sat"); mk["gen"] = GEN
+        mk["turn"] = bool(TA.get("on")) if TA else None
+        if TA:
+            pm_ = locals().get("pm") or {}
+            prev_turn = pm_.get("prev_turn") if pm_.get("date") == str(sdate) else pm_.get("turn")
+            mk["prev_turn"] = prev_turn
+            if TA["on"] and not prev_turn and M.get("state") != "多頭":
+                log("ALERT date=%s 轉多預警成立：融資比一年高點少 %.0f%%、加權指數 %s 站回月線 %s。13 年回測這時之後 20 天大多上漲，比模型確認多頭平均早約兩週；目前只是預警，模擬單 T 組開始照多頭規則試跑，實際仍以模擬單成績為準、先小資金" % (
+                    sdate, -TA["m_dd"], fmt(TA["taiex"]), fmt(TA["ma20"])))
+            elif prev_turn and not TA["on"] and M.get("state") != "多頭":
+                log("ALERT date=%s 轉多預警解除：加權指數 %s 又跌回月線 %s 之下" % (sdate, fmt(TA.get("taiex")), fmt(TA.get("ma20"))))
         with open(os.path.join(outdir, "market.json"), "w", encoding="utf-8") as f:
             json.dump(mk, f, ensure_ascii=False)
         SATN = {"cash": "放現金", "go": "可以出手（尾盤隔日沖）", "reduce": "減量（每檔約 6,000 元，只做震盪減量名單）"}

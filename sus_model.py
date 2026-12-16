@@ -593,12 +593,57 @@ def load_strategy():
 
 STRAT = load_strategy()
 
+PAUSE = {}   # 緊急煞車：{狀態: {since, why}}，存在模擬單帳本 led["pause"]
+
+BRAKE_N, BRAKE_MIN_WIN, BRAKE_MAX_LOSS = 6, 3, -6.0   # 最近 6 筆勝不到 3 筆、或累計虧超過 6% → 暫停
+
+def pause_active(state):
+    pz = PAUSE.get(state)
+    return bool(pz) and str(pz.get("since", "")) >= str(STRAT.get("updated", ""))   # 每週優化換過參數就自動解除
+
 def policy(state):
-    """這個大盤狀態本週用的參數；空頭一律不買進"""
+    """這個大盤狀態本週用的參數；空頭一律不買進；緊急煞車中也不買進"""
     if state == "空頭":
         return dict(DEFAULT_POLICY, on=False)
     p = (STRAT.get("policy") or {}).get(state or "多頭")
-    return dict(DEFAULT_POLICY, **p) if isinstance(p, dict) else dict(DEFAULT_POLICY)
+    p = dict(DEFAULT_POLICY, **p) if isinstance(p, dict) else dict(DEFAULT_POLICY)
+    if pause_active(state):
+        p["on"] = False
+    return p
+
+def load_pause(outdir=None):
+    """從模擬單帳本讀緊急煞車狀態（盤中版先看剛保留下來的檔，再看網站、repo 備份）"""
+    led = None
+    for src in ([os.path.join(outdir, "paper.json")] if outdir else []) + [PAGES_URL + "paper.json", os.path.join(HERE, "data", "paper.json")]:
+        try:
+            if src.startswith("http"):
+                led = http_json(src, tries=2)
+            else:
+                with open(src, encoding="utf-8") as f:
+                    led = json.load(f)
+            if isinstance(led, dict):
+                break
+        except Exception:
+            led = None
+    PAUSE.clear(); PAUSE.update((led or {}).get("pause") or {})
+    for st in list(PAUSE):
+        if pause_active(st):
+            log("⚠ 緊急煞車中：大盤%s暫停出手（%s 起，%s）" % (st, PAUSE[st].get("since"), PAUSE[st].get("why")))
+
+def update_brake(led, today):
+    """每天檢查：目前機制下，多頭（尾盤 A）／震盪（減量 AR）最近 BRAKE_N 筆已結算的單成績太差 → 暫停那種盤"""
+    pz = led.setdefault("pause", {})
+    since = str(STRAT.get("updated") or led.get("start") or "")
+    for st, md in (("多頭", "A"), ("震盪", "AR")):
+        if st in pz and str(pz[st].get("since", "")) < since:
+            log("緊急煞車解除：大盤%s（每週優化已換參數）" % st); pz.pop(st)
+        cl = sorted([o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and o["d0"] >= since], key=lambda o: o["d0"])[-BRAKE_N:]
+        if len(cl) < BRAKE_N or st in pz:
+            continue
+        w = sum(1 for o in cl if o["ret"] > 0); tot = sum(o["ret"] for o in cl)
+        if w < BRAKE_MIN_WIN or tot < BRAKE_MAX_LOSS:
+            pz[st] = dict(since=str(today), why="最近 %d 筆勝 %d 筆、累計 %+.1f%%" % (len(cl), w, tot))
+            log("ALERT date=%s 緊急煞車：大盤%s的模擬單最近 %d 筆勝 %d 筆、累計 %+.1f%%，明天起這種盤暫停出手，等每週六重新優化" % (today, st, len(cl), w, tot))
 
 # ---------------------------------------------------------------- 規則判斷（核心）
 def evaluate(code, name, I, disp, M, today):
@@ -1249,6 +1294,10 @@ def update_paper(evals, sdate, state=None):
         if o["d0"] == str(today) and o.get("mode") in ("A", "AR", "B") and "tp" not in o:
             o["tp"] = _tp
     led["updated"] = str(today)
+    try:
+        update_brake(led, today)
+    except Exception as ex:
+        log("⚠ 緊急煞車檢查失敗：%s" % ex)
     def summ(mode):
         closed = [o for o in led["orders"] if o["st"] == "closed" and o.get("mode", "B") == mode]
         tried = [o for o in led["orders"] if o["st"] in ("closed", "unfilled", "filled") and o.get("mode", "B") == mode]
@@ -1597,6 +1646,15 @@ def strategy_html(M):
     P.append("<p class='small'>每週六用最近 %s ~ %s 的資料回測多組參數，多頭、震盪各挑勝率最高、而且在最近一段時間（%s 起）驗證也過關的一組；"
              "新參數要明顯比現行好才換，避免只是碰巧。空頭照書上規則不買進。最近一次更新：%s。</p>" % (
                  h(STRAT["period"][0]), h(STRAT["period"][1]), h(STRAT.get("valid_from", "")), h(STRAT.get("updated", ""))))
+    for st in ("多頭", "震盪"):
+        if pause_active(st):
+            P.append("<p class='ex'><b>⚠ 緊急煞車：大盤%s暫停出手</b>（%s 起，%s），等週六重新優化後自動恢復。</p>" % (st, h(str(PAUSE[st].get("since"))), h(PAUSE[st].get("why", ""))))
+    meta = STRAT.get("meta") or {}
+    if meta.get("note"):
+        P.append("<p class='small'>自我檢討：%s（目前驗證勝率門檻 %s%%）。</p>" % (h(meta["note"]), h(str(meta.get("min_vwin")))))
+    fw = [f for f in (STRAT.get("forward") or []) if f.get("n")][-6:]
+    if fw:
+        P.append("<p class='small'>上幾次機制的「預期 vs 之後真實」：%s</p>" % h("；".join("%s %s 預期 %s%% → 真實 %d 筆 %.0f%%" % (f["date"][5:], f["state"], f.get("expected"), f["n"], f["win"]) for f in fw)))
     P.append("<table><tr><th>大盤</th><th>本週做法</th><th>挑選期成績</th><th>最近驗證</th><th>說明</th></tr>")
     for st in ("多頭", "震盪", "空頭"):
         pol = policy(st); S_ = (STRAT.get("stats") or {}).get(st) or {}
@@ -1681,6 +1739,7 @@ def run_site(outdir, workers=4):
     side = ThreadPoolExecutor(max_workers=2)
     f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和當日行情同時抓
     f_hol = side.submit(load_holidays)
+    load_pause()
     snap, sdate = fetch_today()
     if not snap:
         raise SystemExit("抓不到當日行情")
@@ -2041,6 +2100,7 @@ def run_intraday(outdir):
     log("== 盤中尾盤版 ==")
     os.makedirs(outdir, exist_ok=True)
     keep_pages_files(outdir, ["index.html", "data.json", "paper.json", "market.json", "disposal_history.json"])
+    load_pause(outdir)
     from concurrent.futures import ThreadPoolExecutor
     side = ThreadPoolExecutor(max_workers=2)
     f_disp, f_ind = side.submit(fetch_disposal), side.submit(fetch_industry)  # 和即時行情同時抓
@@ -2351,6 +2411,30 @@ OPT_MIN_VN = 8           # 驗證期至少幾筆
 OPT_MIN_AVG = 0.8        # 平均每筆至少賺幾 %（已扣成本）
 OPT_MIN_VWIN = 55        # 驗證期勝率至少幾 %
 OPT_SWITCH = 2.0         # 新參數的挑選期勝率要比現行參數高幾個百分點才換（避免每週跳來跳去）
+# 自我檢討：上面兩個門檻是「預設值」，實際用的值存在 strategy.json 的 meta，每週依「預期勝率 vs 之後真實勝率」自動調整
+META_VWIN_RANGE = (OPT_MIN_VWIN, 70)
+META_SWITCH_RANGE = (OPT_SWITCH, 6.0)
+
+def meta_adjust(old_meta, forward):
+    """遞迴自我修正：最近（最多 8 筆）有足夠樣本的「上週預期 vs 之後實際」勝率差距
+    平均高估 >10 個百分點 → 驗證門檻 +5、換參數門檻 +1（挑得更保守）；平均差距 <3 → 各往預設值放寬一步。"""
+    m_ = dict(min_vwin=OPT_MIN_VWIN, switch=OPT_SWITCH)
+    m_.update({k: v for k, v in (old_meta or {}).items() if k in m_})
+    rec = [f for f in forward if f.get("n", 0) >= 5 and f.get("expected") is not None][-8:]
+    if len(rec) < 2:
+        m_["gap"] = None; m_["note"] = "真實結果還不夠（至少 2 週、每週 5 筆），先用預設門檻"
+        return m_
+    gap = sum(f["expected"] - f["win"] for f in rec) / len(rec)
+    m_["gap"] = round(gap, 1)
+    if gap > 10:
+        m_["min_vwin"] = min(META_VWIN_RANGE[1], m_["min_vwin"] + 5); m_["switch"] = min(META_SWITCH_RANGE[1], m_["switch"] + 1)
+        m_["note"] = "最近預期勝率平均高估 %.0f 個百分點 → 挑參數變保守" % gap
+    elif gap < 3:
+        m_["min_vwin"] = max(META_VWIN_RANGE[0], m_["min_vwin"] - 5); m_["switch"] = max(META_SWITCH_RANGE[0], m_["switch"] - 1)
+        m_["note"] = "最近預期和實際差距 %.0f 個百分點，算準 → 門檻往預設放寬" % gap
+    else:
+        m_["note"] = "最近預期和實際差距 %.0f 個百分點，門檻維持" % gap
+    return m_
 
 def _opt_stats(rows, P):
     sel = [x for x in rows if x["sc"] >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]) and P["tp"] in x["r"]]
@@ -2369,7 +2453,23 @@ def optimize_strategy(samples, test_days, write=False):
     old = load_strategy()
     now = str(tw_now().date())
     out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), policy={}, stats={},
-               monthly={}, history=list(old.get("history") or [])[-30:])
+               monthly={}, history=list(old.get("history") or [])[-30:], forward=list(old.get("forward") or [])[-40:])
+    # 1) 檢討上一次：上次選的參數，在上次更新之後的真實日子裡做得怎樣（這段資料當時還沒發生＝真正的樣本外）
+    if old.get("updated"):
+        for st in ("多頭", "震盪"):
+            P0 = (old.get("policy") or {}).get(st)
+            if not P0 or not P0.get("on"):
+                continue
+            fw = [x for x in samples if x["state"] == st and str(x["d"]) > old["updated"]]
+            r_ = _opt_stats(fw, dict(DEFAULT_POLICY, **P0))
+            exp_ = (((old.get("stats") or {}).get(st) or {}).get("valid") or {}).get("win")
+            out["forward"].append(dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"]))
+            log("檢討 %s：上次（%s）預期勝率 %s%%，之後真實 %d 筆、勝率 %.0f%%、平均 %+.2f%%" % (st, old["updated"], exp_, r_["n"], r_["win"], r_["avg"]))
+    # 2) 依檢討結果調整這次挑參數的門檻（遞迴：門檻本身也從結果學習）
+    meta = meta_adjust(old.get("meta"), out["forward"])
+    out["meta"] = meta
+    vwin, switch = meta["min_vwin"], meta["switch"]
+    log("挑參數門檻：驗證勝率 ≥%d%%、換參數要多 %.0f 個百分點（%s）" % (vwin, switch, meta["note"]))
     keys = list(OPT_GRID)
     combos = [dict(zip(keys, v)) for v in itertools.product(*(OPT_GRID[k] for k in keys))]
     log("")
@@ -2379,7 +2479,7 @@ def optimize_strategy(samples, test_days, write=False):
         tr = [x for x in rows if x["d"] < cut]; va = [x for x in rows if x["d"] >= cut]
         def ok(P):
             a, b = _opt_stats(tr, P), _opt_stats(va, P)
-            good = a["n"] >= OPT_MIN_N and a["avg"] >= OPT_MIN_AVG and b["n"] >= OPT_MIN_VN and b["win"] >= OPT_MIN_VWIN and b["avg"] > 0
+            good = a["n"] >= OPT_MIN_N and a["avg"] >= OPT_MIN_AVG and b["n"] >= OPT_MIN_VN and b["win"] >= vwin and b["avg"] > 0
             return good, a, b
         cands = []
         for P in combos:
@@ -2391,7 +2491,7 @@ def optimize_strategy(samples, test_days, write=False):
         cur_ok, ca, cb = ok(cur)
         if cands:
             best = cands[0]
-            if cur.get("on") and cur_ok and best[0] < ca["win"] + OPT_SWITCH:
+            if cur.get("on") and cur_ok and best[0] < ca["win"] + switch:
                 chosen, a, b, why = dict(cur, on=True), ca, cb, "現行參數仍過關，新組合沒有明顯比較好，維持不變"
             else:
                 chosen, a, b, why = dict(best[2], on=True), best[3], best[4], "挑選期勝率最高且最近驗證過關"

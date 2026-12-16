@@ -180,5 +180,29 @@ m.STRAT = {}
 e_ = m.evaluate("9999", "測試", I, {}, {"state": "震盪"}, I["date"])
 check("沒有機制檔時維持舊規則（74 分漲停股在震盪進減量名單）", e_["score"] >= 45 and bool(m.mark_reduce([e_], {"state": "震盪"})))
 
+# 13) 遞迴自我修正：連續高估 → 門檻變嚴；算準 → 放寬回預設；上下限
+hi = [dict(expected=75, n=10, win=55)] * 3
+m1 = m.meta_adjust({}, hi)
+check("預期高估 20 個百分點 → 驗證門檻 55→60、換參數 2→3", m1["min_vwin"] == 60 and m1["switch"] == 3)
+mx = {}
+for _ in range(10): mx = m.meta_adjust(mx, hi)
+check("一直高估也不超過上限 70%", mx["min_vwin"] == 70 and mx["switch"] == 6)
+m2 = m.meta_adjust(mx, [dict(expected=65, n=10, win=64)] * 3)
+check("算準了 → 往預設放寬一步", m2["min_vwin"] == 65 and m2["switch"] == 5)
+check("真實結果不夠 → 用預設", m.meta_adjust({}, [dict(expected=70, n=2, win=0)])["min_vwin"] == 55)
+
+# 14) 緊急煞車：最近 6 筆勝不到 3 筆 → 暫停；每週優化換參數後自動解除
+m.STRAT = dict(updated="2026-12-01", policy={})
+led = dict(orders=[dict(d0="2026-12-%02d" % (2 + k), mode="A", st="closed", ret=(2.0 if k < 2 else -1.0)) for k in range(6)], start="2026-12-01")
+m.update_brake(led, D(2026, 12, 9))
+check("多頭最近 6 筆只勝 2 筆 → 暫停", "多頭" in led["pause"])
+m.PAUSE.clear(); m.PAUSE.update(led["pause"])
+check("暫停中 policy 不出手", not m.policy("多頭")["on"] and m.policy("震盪")["on"])
+m.STRAT = dict(updated="2026-12-12", policy={})
+check("每週優化更新後自動恢復", m.policy("多頭")["on"])
+m.update_brake(led, D(2026, 12, 13))
+check("帳本裡的暫停也清掉（新機制之後還沒有 6 筆）", "多頭" not in led["pause"])
+m.PAUSE.clear(); m.STRAT = {}
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

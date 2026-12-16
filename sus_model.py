@@ -1983,6 +1983,8 @@ def ind_name(v):
 LIVE_WORKERS = 3   # 即時行情同時抓幾批
 MIS = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={q}&json=1&delay=0&_={t}"
 
+LIVE_BUDGET = 360   # 即時行情最多抓 6 分鐘：證交所擋人時每批要等 80 秒才失敗，不設上限會拖到工作逾時
+
 def fetch_live(base):
     """base: 前一天的全市場清單 {code: {...mkt}}；回傳盤中 snapshot（格式同 fetch_snapshot）"""
     codes = [(c, s["mkt"]) for c, s in base.items() if is_stock(c) or c == "0050"]   # 0050 給投資組合的核心部位用
@@ -1994,15 +1996,20 @@ def fetch_live(base):
     from concurrent.futures import ThreadPoolExecutor
     def get(chunk):
         q = "|".join(("tse_%s.tw" if mk == "TW" else "otc_%s.tw") % c for c, mk in chunk)
+        if time.time() > deadline:
+            return RuntimeError("超過 %d 秒上限，這批不抓了" % LIVE_BUDGET)
         try:
-            return http_json(MIS.format(q=q, t=int(time.time() * 1000)), tries=3)
+            return http_json(MIS.format(q=q, t=int(time.time() * 1000)), tries=3 if rounds == 1 else 2)
         except Exception as e:
             return e
         finally:
             time.sleep(0.4)
-    t0 = time.time()
-    while chunks and rounds < 3:
+    t0 = time.time(); deadline = t0 + LIVE_BUDGET; n_all = len(chunks)
+    while chunks and rounds < 3 and time.time() < deadline:
         rounds += 1
+        if rounds > 1 and len(chunks) > n_all // 2:
+            log("⚠ 即時行情：%d 批裡有 %d 批失敗，證交所可能在擋，不再補抓" % (n_all, len(chunks)))
+            break
         if rounds > 1:
             log("即時行情：第 %d 次補抓失敗的 %d 批" % (rounds, len(chunks)))
             time.sleep(3)
@@ -2010,7 +2017,9 @@ def fetch_live(base):
         with ThreadPoolExecutor(max_workers=LIVE_WORKERS if rounds == 1 else 1) as ex:
             for chunk, j in zip(chunks, ex.map(get, chunks)):
                 if isinstance(j, Exception):
-                    log("⚠ 即時行情批次失敗：%s" % str(j)[:80]); failed.append(chunk); continue
+                    if time.time() <= deadline or "上限" not in str(j):
+                        log("⚠ 即時行情批次失敗：%s" % str(j)[:80])
+                    failed.append(chunk); continue
                 _mis_rows(j, base, live)
         chunks, failed = failed, []
     log("即時行情：%d 批抓取耗時 %.0f 秒" % (len(codes) // 80 + 1, time.time() - t0))

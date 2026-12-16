@@ -84,6 +84,17 @@ m.http_json = mis_json; m.time.sleep = lambda s: None
 live, ld = m.fetch_live(base)
 check("即時行情並行抓到全部 250 檔（含補抓）", len(live) == 250 and ld == D(2026, 12, 16))
 check("失敗的那一批有補抓", calls.get(next(k for k in calls if k.startswith("otc_1101"))) == 2)
+n_calls = [0]
+def mis_down(url, tries=3, wait=1.0):
+    with lock: n_calls[0] += 1
+    raise RuntimeError("證交所擋人")
+m.http_json = mis_down
+live, ld = m.fetch_live(base)
+check("證交所大部分批次都失敗 → 不再補抓（只打第一輪 4 批）", n_calls[0] == 4 and not live)
+m.LIVE_BUDGET = -1; n_calls[0] = 0
+live, ld = m.fetch_live(base)
+check("超過時間上限 → 一批都不再打", n_calls[0] == 0)
+m.LIVE_BUDGET = 360
 
 # 7) 產業分類每月快取：有快取就不再連網
 m.CACHE_DIR = tempfile.mkdtemp()

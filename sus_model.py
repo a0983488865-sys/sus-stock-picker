@@ -944,8 +944,9 @@ def bt_regime_note(st):
         if st == "空頭":
             return "空頭時模型直接不給買進候選，所以沒有回測樣本。" + REGIME[st][1]
         return "（尚無回測數字）" + REGIME[st][1]
-    return ("回測 %s~%s：大盤%s時，最強漲停股（不看大盤濾網）尾盤買、隔天 +6%% 或收盤賣，勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）、隔天跌停 %.0f%%，樣本 n=%d 筆%s。"
-            "%s含處置股加分。⚠ %s。%s") % (bt["period"][0], bt["period"][1], st, g["w"], g["r"], g["ld"], g["n"], sure_text(g.get("ns"), g.get("ws"), g.get("rs")),
+    return ("回測 %s~%s：大盤%s時，最強漲停股（不看大盤濾網）尾盤買、隔天 %s 或收盤賣，勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）、隔天跌停 %.0f%%，樣本 n=%d 筆%s。"
+            "%s含處置股加分。⚠ %s。%s") % (bt["period"][0], bt["period"][1], st,
+                                         ("+%d%%" % round(bt["tp"].get(st, bt["tp"].get("多頭", 0.06)) * 100)) if bt.get("tp") else "+6%", g["w"], g["r"], g["ld"], g["n"], sure_text(g.get("ns"), g.get("ws"), g.get("rs")),
                                          bt_method(bt), BT_CAVEAT, REGIME[st][1])
 
 def sure_text(n, w, r):

@@ -338,5 +338,36 @@ o1 = next(o for o in led4["orders"] if o["code"] == "1111")
 check("T 組隔天碰到 +4%% 賣在 %s" % m.round_down_tick(110 * 1.04), o1["st"] == "closed" and abs(o1["sell"] - m.round_down_tick(110 * 1.04)) < 1e-9)
 check("模擬單區顯示 T 組", "T 轉多預警試跑" in m.paper_html(led4))
 m.STRAT = {}
+
+# 8) 尾盤 13:25 漲停價掛買的成交規則（回測與模擬單共用）
+prev = 50.0   # 漲停 55.0
+check("收盤低於漲停：以收盤價成交", m.close_fill(prev, bar(D(2026, 12, 1), 52, 55, 51, 53.5)) == (True, False))
+check("收盤鎖漲停（盤中打開過）：保守當作買不到", m.close_fill(prev, bar(D(2026, 12, 1), 52, 55, 51, 55)) == (False, True))
+check("收盤鎖漲停（盤中打開過）：樂觀當作買得到", m.close_fill(prev, bar(D(2026, 12, 1), 52, 55, 51, 55), "opt") == (True, True))
+check("一字漲停：樂觀也買不到", m.close_fill(prev, bar(D(2026, 12, 1), 55, 55, 55, 55), "opt") == (False, True))
+
+# 9) 回測的 13:00 盤中K：只用 13:00 以前的 60 分 K，不含 13:00 那根和收盤競價
+tz8 = datetime.timezone(datetime.timedelta(hours=8))
+def ts(h, mi=0): return int(datetime.datetime(2026, 12, 1, h, mi, tzinfo=tz8).timestamp())
+hours = [(9, 0), (10, 0), (11, 0), (12, 0), (13, 0), (13, 30)]
+fake_q = dict(open=[50, 52, 54, 55, 55, 53], high=[52, 54, 55, 55, 55, 53], low=[49.5, 51, 53, 55, 52, 53], close=[52, 54, 55, 55, 53, 53], volume=[100, 200, 300, 400, 500, 0])
+m.http_json = lambda url, tries=3, wait=1.0: dict(chart=dict(result=[dict(timestamp=[ts(*x) for x in hours], indicators=dict(quote=[fake_q]))]))
+db = m.yahoo_decision_bars("9999.TW")[D(2026, 12, 1)]
+check("13:00 盤中K＝9:00~12:59（收 55、量 1000、最低 49.5），沒偷看收盤的 53", (db["c"], db["v"], db["l"], db["h"]) == (55, 1000, 49.5, 55))
+
+# 10) 模擬單：尾盤單收盤鎖漲停 → 標 qlu，不算進 A 組主要成績，另列對照
+m.BARS.clear()
+m.BARS["7001"] = [bar(D(2026, 12, 14), 48, 50, 47, 50.0), bar(D(2026, 12, 15), 51, 55, 50.5, 55.0), bar(D(2026, 12, 16), 56, 58, 54, 57)]   # 收在漲停 55
+m.BARS["7002"] = [bar(D(2026, 12, 14), 48, 50, 47, 50.0), bar(D(2026, 12, 15), 51, 55, 50.5, 53.0), bar(D(2026, 12, 16), 53, 54, 52, 53.5)]  # 盤中漲停、收 53
+orders = [dict(d0="2026-12-15", d1="2026-12-15", code=c_, name=c_, ref=55, lim=None, sc=80, st="filled", buy=b_, mode="A", lock=False, tp=0.06)
+          for c_, b_ in (("7001", 55.0), ("7002", 53.0))]
+fake_net(new_ledger(orders), dict(date="2026-12-16", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 16))
+q1 = next(o for o in led["orders"] if o["code"] == "7001"); q2 = next(o for o in led["orders"] if o["code"] == "7002")
+check("收盤鎖漲停的 A 單標 qlu，收盤打開的不標", q1.get("qlu") is True and q2.get("qlu") is False)
+check("A 組主要成績只算收盤打開那筆", led["summaryA"]["n"] == 1 and abs(led["summaryA"]["avg"] - q2["ret"]) < 1e-9)
+check("鎖漲停那筆另列對照", led["summaryQ"]["A"]["n"] == 1 and abs(led["summaryQ"]["A"]["avg"] - q1["ret"]) < 1e-9)
+check("A 組成交率把鎖漲停的算買不到（50%）", abs(led["summaryA"]["fill"] - 50) < 1e-9)
+check("模擬單區說明收盤鎖漲停不算", "收盤鎖在漲停的，排隊多半買不到" in m.paper_html(led))
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

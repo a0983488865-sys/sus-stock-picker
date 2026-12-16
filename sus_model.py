@@ -340,9 +340,15 @@ def merge_today(bars, s):
             b = bars[-1]
             b["c"] = s["c"]; b["h"] = s["h"] or b["h"]; b["l"] = s["l"] or b["l"]; b["o"] = s["o"] or b["o"]
             if s["v"]: b["v"] = s["v"]
+            if s.get("prev"): b["ref"] = s["prev"]
         return bars
     bars.append(dict(d=s["date"], o=s["o"] or s["c"], h=s["h"] or s["c"], l=s["l"] or s["c"], c=s["c"], v=s["v"] or 0))
+    if s.get("prev"): bars[-1]["ref"] = s["prev"]
     return bars
+
+def ref_price(bars, i):
+    """第 i 根的漲跌停基準價：有官方參考價（除權息日會比昨收低）就用它，否則用前一根收盤"""
+    return bars[i].get("ref") or bars[i - 1]["c"]
 
 # ---------------------------------------------------------------- 指標
 def ma(vals, n):
@@ -363,7 +369,7 @@ def indicators(bars, ath_prior):
     closes = [b["c"] for b in bars]
     vols = [b["v"] for b in bars]
     t = bars[-1]
-    prev = bars[-2]["c"] if len(bars) >= 2 else None
+    prev = ref_price(bars, len(bars) - 1) if len(bars) >= 2 else None
     I = dict(date=t["d"], c=t["c"], o=t["o"], h=t["h"], l=t["l"], v=t["v"], prev=prev)
     I["pct"] = (t["c"] / prev - 1) * 100 if prev else 0.0
     I["ma5"], I["ma20"], I["ma60"], I["ma240"] = ma(closes, 5), ma(closes, 20), ma(closes, 60), ma(closes, 240)
@@ -373,8 +379,8 @@ def indicators(bars, ath_prior):
     # 漲停、跌停、連續
     lu = []; ld = []
     for i in range(1, len(bars)):
-        lu.append(is_limit_up(bars[i - 1]["c"], bars[i]))
-        ld.append(is_limit_down(bars[i - 1]["c"], bars[i]))
+        lu.append(is_limit_up(ref_price(bars, i), bars[i]))
+        ld.append(is_limit_down(ref_price(bars, i), bars[i]))
     I["limit_up"] = bool(lu and lu[-1]); I["limit_down"] = bool(ld and ld[-1])
     k = 0
     for x in reversed(lu):
@@ -1034,7 +1040,7 @@ def update_paper(evals, sdate):
                 bars = BARS.get(x["code"])
                 if bars and bars[-1]["d"] == today:
                     tb = bars[-1]
-                    locked = len(bars) >= 2 and is_limit_up(bars[-2]["c"], tb) and tb["l"] >= tb["c"] - 1e-6
+                    locked = len(bars) >= 2 and is_limit_up(ref_price(bars, len(bars) - 1), tb) and tb["l"] >= tb["c"] - 1e-6
                     if locked:  # 一字鎖死（整天沒打開）：尾盤排隊幾乎買不到
                         led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
                                                   sc=x["s"], st="unfilled", mode="A", note="一字鎖死買不到"))
@@ -1046,7 +1052,7 @@ def update_paper(evals, sdate):
                 bars = BARS.get(x["code"])
                 if bars and bars[-1]["d"] == today:
                     tb = bars[-1]
-                    locked = len(bars) >= 2 and is_limit_up(bars[-2]["c"], tb) and tb["l"] >= tb["c"] - 1e-6
+                    locked = len(bars) >= 2 and is_limit_up(ref_price(bars, len(bars) - 1), tb) and tb["l"] >= tb["c"] - 1e-6
                     o_ = dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None, sc=x["s"], mode="AR", lock=bool(x.get("lock")))
                     o_.update(st="unfilled", note="一字鎖死買不到") if locked else o_.update(st="filled", buy=tb["c"])
                     led["orders"].append(o_)
@@ -1140,6 +1146,7 @@ def update_paper(evals, sdate):
     # 0050 同期對照（從帳本開始日收盤到今天收盤）
     try:
         eb, _ = _yahoo("0050.TW", "1y", "1d")
+        eb = [b for b in eb if b["d"] <= today]  # 盤中延遲重跑前一天清單時，不要用到今天的盤中價
         st0 = datetime.date.fromisoformat(str(led.get("start")))
         b0 = next((b for b in eb if b["d"] >= st0), None)
         if b0:

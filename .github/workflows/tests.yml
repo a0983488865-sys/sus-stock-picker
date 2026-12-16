@@ -1,0 +1,19 @@
+name: 程式測試
+# 每次 push 自動跑離線測試（漲跌停價、模擬單帳本），不連網、不動網站
+on:
+  push:
+    paths: ["sus_model.py", "tests/**", ".github/workflows/tests.yml"]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python tests/test_limits.py
+      - run: python tests/test_paper.py

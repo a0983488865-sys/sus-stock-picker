@@ -1,0 +1,72 @@
+"""模擬單帳本與漲停判斷的離線測試（不連網，網路呼叫全部換成假資料）。
+執行：python tests/test_paper.py（改到 update_paper / merge_today / indicators 前後都要跑）"""
+import os, sys, copy, datetime, importlib.util
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("m", os.path.join(HERE, "..", "sus_model.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.log = lambda *a, **k: None
+D = datetime.date
+FAIL = []
+
+def check(name, cond):
+    print(("OK   " if cond else "FAIL ") + name)
+    if not cond: FAIL.append(name)
+
+def bar(d, o, h, l, c, v=1000000):
+    return dict(d=d, o=o, h=h, l=l, c=c, v=v)
+
+def fake_net(ledger, intraday, etf=None):
+    def http_json(url, tries=3, wait=1.0):
+        if url.endswith("paper.json"): return copy.deepcopy(ledger)
+        if url.endswith("intraday.json"): return copy.deepcopy(intraday)
+        raise RuntimeError("offline")
+    def yahoo(sym, rng, itv):
+        if etf is None: raise RuntimeError("offline")
+        return etf, {}
+    m.http_json = http_json; m._yahoo = yahoo
+    m.fetch_history = lambda code, mkt_hint=None: (_ for _ in ()).throw(RuntimeError("offline"))
+
+def new_ledger(orders):
+    return dict(orders=orders, start="2026-12-09", mom_last="2026-12-09", mom_prev="2026-12-09", seeds=["ar_1214"])
+
+# 1) 隔天中午延遲重跑「前一天」清單：intraday.json 已是今天的 → 前一天記的 AR 單不能被刪
+m.BARS.clear()
+m.BARS["6690"] = [bar(D(2026, 12, 11), 300, 310, 299, 309), bar(D(2026, 12, 14), 310, 340, 309, 327.5)]
+ar = dict(d0="2026-12-14", d1="2026-12-14", code="6690", name="安碁資訊", ref=327.5, lim=None, sc=79, mode="AR", lock=True, st="filled", buy=327.5)
+fake_net(new_ledger([ar]), dict(date="2026-12-15", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 14))
+check("延遲重跑前一天清單時保留前一天的 AR 單", any(o["code"] == "6690" and o["mode"] == "AR" for o in led["orders"]))
+
+# 2) 同一天重跑、今天的盤中版還在 → A 單先刪再重記，不會重複
+m.BARS["7767"] = [bar(D(2026, 12, 14), 70, 75.4, 69, 75.4), bar(D(2026, 12, 15), 76, 82.9, 75.9, 82.9)]
+a_old = dict(d0="2026-12-15", d1="2026-12-15", code="7767", name="仁大資訊", ref=82.9, lim=None, sc=94, st="filled", buy=82.9, mode="A", lock=False)
+intra = dict(date="2026-12-15", picks=[dict(code="7767", name="仁大資訊", c=82.9, s=94, lock=False)], picks_r=[])
+fake_net(new_ledger([a_old]), intra)
+led = m.update_paper([], D(2026, 12, 15))
+check("同一天重跑 A 單不重複", sum(1 for o in led["orders"] if o["code"] == "7767" and o["mode"] == "A") == 1)
+
+# 3) 隔天盤中碰到 +6% → 以 +6% 價位賣出結算
+m.BARS["7767"].append(bar(D(2026, 12, 16), 83, 90, 82, 84))
+fake_net(new_ledger([dict(a_old)]), dict(date="2026-12-16", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 16))
+o = next(o for o in led["orders"] if o["code"] == "7767")
+tp = m.round_down_tick(82.9 * 1.06)
+check("隔天盤中 +6%% 賣在 %s" % tp, o["st"] == "closed" and abs(o["sell"] - tp) < 1e-9 and o["how"].startswith("盤中"))
+
+# 4) 0050 對照：延遲重跑時不能用到清單日期之後（今天盤中）的價格
+etf = [bar(D(2026, 12, 9), 90, 91, 89, 90.0), bar(D(2026, 12, 14), 86, 87, 85, 86.0), bar(D(2026, 12, 15), 85, 86, 84, 85.0)]
+fake_net(new_ledger([]), dict(date="2026-12-15", picks=[], picks_r=[]), etf)
+led = m.update_paper([], D(2026, 12, 14))
+check("0050 對照只到清單日期", led["etf"]["d1"] == "2026-12-14" and led["etf"]["p1"] == 86.0)
+
+# 5) 除權息日：官方參考價低於昨收，收在真正漲停價也要算漲停
+hist = [bar(D(2026, 7, 1) + datetime.timedelta(days=k), 100, 101, 99, 100.0) for k in range(80)]
+snap = dict(code="9999", c=104.5, h=104.5, l=96, o=96, v=2000000, date=hist[-1]["d"] + datetime.timedelta(days=1), prev=95.0)
+bars = m.merge_today([dict(b) for b in hist], snap)
+I = m.indicators(bars, None)
+check("除權息日收漲停 104.5（參考價 95）算漲停", I["limit_up"] and abs(I["pct"] - 10.0) < 0.01)
+bars = m.merge_today([dict(b) for b in hist], dict(snap, prev=None))
+check("沒有參考價時退回用昨收（不算漲停）", not m.indicators(bars, None)["limit_up"])
+
+print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
+sys.exit(1 if FAIL else 0)

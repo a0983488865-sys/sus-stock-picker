@@ -92,5 +92,18 @@ first = m.fetch_industry()
 m._fetch_industry = lambda: (_ for _ in ()).throw(RuntimeError("不該連網"))
 check("產業分類第二次讀本月快取", m.fetch_industry() == first and len(first) == 1600)
 
+# 8) Yahoo 盤中缺前一個交易日（…12/14、12/16 盤中）：清單日期 12/15 要用證交所即時行情的昨收補上
+yb = [bar(D(2026, 12, 11), 1, 1, 1, 37500.0), bar(D(2026, 12, 14), 1, 1, 1, 37028.2), bar(D(2026, 12, 16), 1, 1, 1, 36500.0)]
+m._yahoo = lambda sym, rng, itv: ([dict(b) for b in yb], {})
+m.http_json = lambda url, tries=3, wait=1.0: dict(msgArray=[dict(d="20261216", z="36500.0", y="36102.1")])
+b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 15), "加權指數")
+check("缺 12/15 時用即時行情昨收補上", b_[-1]["d"] == D(2026, 12, 15) and b_[-1]["c"] == 36102.1 and len(b_) == 3)
+m.http_json = lambda url, tries=3, wait=1.0: dict(msgArray=[dict(d="20261215", z="36102.1", y="37028.2")])
+b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 15), "加權指數")
+check("即時行情就是 12/15 時用成交價補上", b_[-1]["d"] == D(2026, 12, 15) and b_[-1]["c"] == 36102.1)
+m.http_json = lambda url, tries=3, wait=1.0: (_ for _ in ()).throw(RuntimeError("offline"))
+b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 14), "加權指數")
+check("Yahoo 有那一天就不補、也不含之後的盤中K", b_[-1]["d"] == D(2026, 12, 14) and len(b_) == 2)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

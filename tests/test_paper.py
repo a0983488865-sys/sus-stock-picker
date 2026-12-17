@@ -250,6 +250,17 @@ c6, s6, a6, w6, k6 = m.opt_select(_rows(n=40, days=_od[:10]), [], _C, _DF)
 check("v2：40 筆但只分布在 10 天（<20）→ 樣本不足、不出手", not c6["on"] and "樣本不足" in w6)
 c7, s7, a7, w7, k7 = m.opt_select(_rows()[:60], _rows()[60:], _C, _DF)
 check("v2：挑選期＋驗證期合併算（分開傳結果一樣）", c7 == c1 and s7 == s1)
+def _rows_tie():
+    out = []
+    for k in range(100):
+        z = _noise[k % 8]; d_ = _od[k]
+        out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=True, r={0.06: 0.5 + z, 0.08: 0.82 + z, 0.04: 0.78 + z}))
+        out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=False, r={0.04: 5.0, 0.06: -5.0, 0.08: -5.0}))
+    return out
+c8, s8, a8, w8, k8 = m.opt_select(_rows_tie(), [], _C, _DF)
+check("v2：停利 8% 比預設高 0.32（≥0.3）就要換；停利 4% 只高 0.28、假設買得到比較好也不能搶走（平手只在明顯更好的組合之間比）",
+      c8["on"] and c8["tp"] == 0.08 and c8["min_score"] == 45 and "明顯更好" in w8)
+check("t 分位數：自由度小時查表（1 → 6.314、雙邊 95% 自由度 2 → 4.303、30 → 1.697），31 以上用近似", m.t_q(1) == 6.314 and m.t_q(2, 1.96) == 4.303 and m.t_q(30) == 1.697 and abs(m.t_q(31) - 1.696) < 0.002)
 
 # 13) 舊標準 v1 的遞迴自我修正（v2 不用，只留給 v1 對照）：連續高估 → 門檻變嚴；算準 → 放寬回預設；上下限
 hi = [dict(expected=75, n=10, win=55)] * 3
@@ -303,6 +314,16 @@ m.PAUSE.clear(); m.PAUSE.update({"多頭": dict(since="2026-12-09", why="舊格�
 check("舊格式的暫停（沒記參數）：照舊規則，機制檔更新日期在暫停之後就解除", m.policy("多頭")["on"])
 m.STRAT = dict(updated="2026-12-01", policy={})
 check("舊格式的暫停：機制檔沒更新 → 還在暫停", not m.policy("多頭")["on"])
+led3 = dict(orders=[dict(d0="2026-12-%02d" % (2 + k), mode="A", st="closed", ret=-1.0) for k in range(6)], start="2026-12-01")
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_P55)})
+m.update_brake(led3, D(2026, 12, 9))
+m.STRAT = dict(updated="2026-12-12", policy={"多頭": dict(_P55, min_score=65)})   # 週六換參數 → 週一盤中就恢復出手
+led3["orders"] += [dict(d0="2026-12-14", mode="A", st="closed", ret=-1.0)]
+m.update_brake(led3, D(2026, 12, 14))
+check("換參數解除時，解除日記成機制檔更新日（週六），週一新機制的單也算", led3["brake_reset"]["多頭"] == "2026-12-12" and "多頭" not in led3["pause"])
+led3["orders"] += [dict(d0="2026-12-%02d" % (15 + k), mode="A", st="closed", ret=-1.0) for k in range(5)]
+m.update_brake(led3, D(2026, 12, 21))
+check("換參數後新機制的 6 筆（含週一那筆）都虧 → 再暫停", "多頭" in led3["pause"] and led3["pause"]["多頭"]["since"] == "2026-12-21")
 _s0 = m.STRAT; m.STRAT = dict(updated="2026-12-16", period=["2025-12-18", "2026-12-15"], policy={}, stats={})
 check("網站卡片：暫停中寫明滿 5 個交易日自動恢復", "暫停滿 5 個交易日" in m.strategy_html({"state": "多頭"}))
 m.STRAT = _s0
@@ -758,6 +779,8 @@ check("滾動驗證：日期含封存期就停下來", _raised)
 S_ = m.wf_stats([dict(d=wd[0], r=2.0), dict(d=wd[0], r=-1.0), dict(d=wd[1], r=1.0)])
 check("滾動驗證成績：平均、Wilson 下界、同日平分複利", S_["n"] == 3 and abs(S_["avg"] - 0.67) < 0.01 and S_["lb"] == m.wilson_lb(200 / 3, 3) and abs(S_["cum"] - round(((1.005) * 1.01 - 1) * 100, 1)) < 1e-9)
 check("每天最多 3 檔：同一天分數高的先買", [t["sc"] for t in m.cap_per_day([dict(d=wd[0], sc=s_, r=0) for s_ in (50, 90, 70, 60)])] == [90, 70, 60])
+_cap = [dict(d=wd[0], sc=s_, r=1.0, sure=su_) for s_, su_ in ((90, False), (80, False), (70, True), (60, True))] + [dict(d=wd[1], sc=50, r=1.0, sure=True)]
+check("每天最多掛 3 檔：先照分數取前 3 檔、再看哪些買得到（第 4 名就算收盤沒鎖也不算）", [(t["d"], t["sc"]) for t in m.sure_after_cap(_cap)] == [(wd[0], 70), (wd[1], 50)])
 check("同期 0050：前一個收盤買、到期末收盤（還原）", m.etf_period({wd[0]: 100.0, wd[1]: 101.0, wd[2]: 110.0}, wd[1], wd[2]) == 10.0)
 _etf = {d: 100.0 * (1.001 ** k) for k, d in enumerate(wd)}
 _win = m.wf_stats([dict(d=wd[k], r=1.1 + (0.05 if k % 2 else -0.05)) for k in range(30)], _etf, wd)
@@ -765,6 +788,10 @@ _los = m.wf_stats([dict(d=wd[k], r=-0.9 + (0.05 if k % 2 else -0.05)) for k in r
 _mix = m.wf_stats([dict(d=wd[k], r=(3.0 if k % 2 else -2.8)) for k in range(30)], _etf, wd)
 check("和同晚 0050 的差距：每筆 − 同晚 0050（每晚 +0.1%）", abs(_win["etf_same_nights"] - 0.1) < 1e-6 and abs(_win["gap"] - 1.0) < 0.01)
 check("差距的顯著性：穩定贏 → 顯著贏；穩定輸 → 顯著輸；忽大忽小 → 不顯著", _win["gap_sig"] == "顯著贏 0050" and _los["gap_sig"] == "顯著輸 0050" and _mix["gap_sig"] == "差距不顯著")
+_few = m.wf_stats([dict(d=wd[k], r=1.1 + 0.01 * k) for k in range(4)], _etf, wd)
+check("差距的顯著性：不到 5 天不判斷", _few["gap_sig"].startswith("天數太少"))
+_lb5 = m.wf_stats([dict(d=wd[k], r=(1.0 if k % 2 else -1.0)) for k in range(5)])   # −1, 1, −1, 1, −1：平均 −0.2、標準誤 √(4.8×5/4)/5＝0.490
+check("樣本外平均的下界用 t 分位數（5 天 → 自由度 4 → 2.132；常態 1.645 會是 −1.01）", _lb5["avg_lb"] == -1.24)
 _n3 = m.wf_nights([dict(d=wd[0], r=3.0), dict(d=wd[2], r=-1.0)], {wd[0]: 100.0, wd[1]: 101.0, wd[2]: 102.01, wd[3]: 103.0301}, wd[:4], wd[0], wd[2])
 check("累積：沒出手放現金／沒出手抱 0050／每晚抱 0050", _n3["nights"] == 3 and _n3["trade_nights"] == 2 and abs(_n3["cash"] - round((1.03 * 0.99 - 1) * 100, 1)) < 1e-9
       and abs(_n3["mix"] - round((1.03 * 1.01 * 0.99 - 1) * 100, 1)) < 1e-9 and abs(_n3["etf"] - round((1.01 ** 3 - 1) * 100, 1)) < 1e-9)

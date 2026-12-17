@@ -730,14 +730,15 @@ def update_brake(led, today):
         if st in pz:
             why = None
             if brake_new_policy(st, pz[st]):
-                why = "每週優化換了這種盤的參數"
+                # 換參數那一刻（機制檔更新日）盤中版就已恢復出手 → 新機制的單從更新日之後算，不從今天才算
+                why, rday = "每週優化換了這種盤的參數", str(STRAT.get("updated"))
             else:
                 nd = trading_days_after(pz[st].get("since") or today, today)
                 if nd >= BRAKE_COOL:
-                    why = "已暫停滿 %d 個交易日（%s 起），不必等每週優化寫入新參數" % (nd, pz[st].get("since"))
+                    why, rday = "已暫停滿 %d 個交易日（%s 起），不必等每週優化寫入新參數" % (nd, pz[st].get("since")), str(today)
             if why:
                 log("緊急煞車解除：大盤%s（%s）；之後的單重新累積 %d 筆才會再判斷" % (st, why, BRAKE_N))
-                pz.pop(st); rs[st] = str(today)
+                pz.pop(st); rs[st] = rday
         reset = str(rs.get(st) or "")
         cl = sorted([o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and o.get("real") is not False
                      and o["d0"] >= since and o["d0"] > reset], key=lambda o: o["d0"])[-BRAKE_N:]
@@ -3515,11 +3516,20 @@ def _opt_stats(rows, P):
     rs = [x["r"][P["tp"]] for x in sel]
     return dict(n=n, win=round(sum(1 for r in rs if r > 0) * 100 / n, 1), avg=round(sum(rs) / n, 2), ld=round(sum(x["ld1"] for x in sel) * 100 / n, 1))
 
+# t 分布分位數表（自由度 1～30）：95% 單邊（z=1.645）和 97.5% 單邊＝雙邊 95%（z=1.96）；自由度小時近似公式偏小，查表
+_T_TAB = {1.645: (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796, 1.782, 1.771, 1.761, 1.753,
+                  1.746, 1.740, 1.734, 1.729, 1.725, 1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701, 1.699, 1.697),
+          1.96: (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+                 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)}
+
 def t_q(df, z=OPT2_Z):
-    """常態分位數 z 換成自由度 df 的 t 分位數（Cornish-Fisher 近似：df=19 → 1.729，df 大 → z）。
+    """常態分位數 z 換成自由度 df 的 t 分位數：df ≤ 30 查表（z＝1.645 或 1.96），其他用 Cornish-Fisher 近似（df=30 和查表差 <0.001，df 大 → z）。
     按日分群時 df＝天數−1；天數少時標準誤本身也不準，用 t 會扣得比較多。"""
     if not df or df < 1:
         return float("inf")
+    tab = _T_TAB.get(round(z, 3))
+    if tab and df <= len(tab):
+        return tab[int(df) - 1]
     return z + (z ** 3 + z) / (4.0 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96.0 * df * df)
 
 def clus_stats(rows, val, z=OPT2_Z):
@@ -3653,22 +3663,24 @@ def opt_select(tr, va, combos, cur, *_):
     if base is None and not cands:
         return (dict(cur4, on=False), ds, da, "樣本不足：預設參數確定買得到的單只有 %d 筆（%d 天），要 %d 筆、%d 天以上才判斷 → 這種盤不出手" % (
             ds["n"], ds["days"], OPT2_MIN_N, OPT2_MIN_DAYS), cands)
-    # 挑戰者：基準以外下界最高的合格組合；下界差距 < OPT2_TIE 算平手 → 看「假設鎖漲停也買得到」的下界，再看誰比較接近書上預設
+    # 挑戰者：基準以外、下界比基準高 OPT2_SWITCH 以上（明顯更好）的合格組合裡下界最高的；
+    # 下界差距 < OPT2_TIE 算平手 → 看「假設鎖漲停也買得到」的下界，再看誰比較接近書上預設（平手只在已經明顯更好的組合之間比）
     bk = _pol_key(dict(base[1], on=True)) if base else None
     others = [t for t in cands if _pol_key(dict(t[0], on=True)) != bk]
+    blb = base[2]["lb"] if base else 0.0
+    better = [t for t in others if t[1]["lb"] >= blb + OPT2_SWITCH]
     ch = None
-    if others:
-        top = others[0][1]["lb"]
-        near = [t for t in others if t[1]["lb"] >= top - OPT2_TIE]
+    if better:
+        top = better[0][1]["lb"]
+        near = [t for t in better if t[1]["lb"] >= top - OPT2_TIE]
         near.sort(key=lambda t: (-(t[2]["lb"] if t[2]["lb"] is not None else -1e9), _pdist(t[0])))
         ch = near[0]
-    blb = base[2]["lb"] if base else 0.0
-    if ch and ch[1]["lb"] >= blb + OPT2_SWITCH:
+    if ch:
         P, s, a = ch
         how = "新組合的下界比%s高 %.2f 個百分點（≥%.1f，明顯更好）" % ("%s參數" % base[0] if base else "門檻 0", ch[1]["lb"] - blb, OPT2_SWITCH)
     elif base:
         P, s, a = base[1], base[2], base[3]
-        how = "用%s參數（%s）" % (base[0], ("最好的新組合下界只高 %.2f 個百分點，沒有明顯更好" % (ch[1]["lb"] - blb)) if ch else "沒有其他合格組合")
+        how = "用%s參數（%s）" % (base[0], ("最好的新組合下界只高 %.2f 個百分點，沒有明顯更好" % (others[0][1]["lb"] - blb)) if others else "沒有其他合格組合")
     else:
         return (dict(cur4, on=False), ds, da, "樣本不足：預設和現行參數確定買得到的單都不夠（預設 %d 筆、%d 天），新組合也沒有明顯更好 → 這種盤不出手" % (
             ds["n"], ds["days"]), cands)
@@ -4008,7 +4020,7 @@ def wf_stats(trades, etf=None, alld=None):
     if g > 1:
         tot = [sum(byd[d]) - avg * len(byd[d]) for d in byd]
         se = math.sqrt(sum(t * t for t in tot) * g / (g - 1)) / n
-        avg_lb = round(avg - 1.645 * se, 2)
+        avg_lb = round(avg - t_q(g - 1) * se, 2)   # 和挑參數用的下界一樣，用 t 分位數（天數少時扣得比較多）
     else:
         avg_lb = None
     out = dict(n=n, days=g, win=round(win, 1), lb=wilson_lb(win, n), avg=round(avg, 2), avg_lb=avg_lb, avg_lb_iid=round(avg - 1.645 * sd / math.sqrt(n), 2) if n > 1 else None,
@@ -4030,7 +4042,8 @@ def wf_stats(trades, etf=None, alld=None):
                 q = t_q(G["days"] - 1, 1.96)
                 out.update(gap_se=G["se"], gap_lo=round(G["avg"] - q * G["se"], 2), gap_hi=round(G["avg"] + q * G["se"], 2),
                            gap_t=round(G["avg"] / G["se"], 2) if G["se"] > 0 else None)
-                out["gap_sig"] = "顯著贏 0050" if out["gap_lo"] > 0 else ("顯著輸 0050" if out["gap_hi"] < 0 else "差距不顯著")
+                out["gap_sig"] = ("天數太少（<5 天），不判斷" if G["days"] < 5 else
+                                  "顯著贏 0050" if out["gap_lo"] > 0 else ("顯著輸 0050" if out["gap_hi"] < 0 else "差距不顯著"))
     return out
 
 def wf_nights(trades, etf, alld, d_from, d_to):
@@ -4108,11 +4121,15 @@ def _pkey(P):
     return "分≥%d 連≤%d %s +%d%%" % (P["min_score"], P["max_streak"], "新高" if P["need_high"] else "不限", round(P["tp"] * 100))
 
 def cap_per_day(trades, n=WF_MAXN):
-    """實盤每天最多 n 檔：同一天依分數高的先買"""
+    """實盤每天最多 n 檔：同一天依分數高的先買（要傳全部候選，13:25 只掛前 n 檔；確定買得到要在取完前 n 檔之後才篩，不能先用收盤結果挑）"""
     byd = {}
     for t in trades:
         byd.setdefault(t["d"], []).append(t)
     return [t for d in sorted(byd) for t in sorted(byd[d], key=lambda t: -t["sc"])[:n]]
+
+def sure_after_cap(trades, n=WF_MAXN):
+    """每天最多掛 n 檔時實際買到的：先照分數取每天前 n 檔候選（含收盤鎖漲停的），再留確定買得到的"""
+    return [t for t in cap_per_day(trades, n) if t["sure"]]
 
 def wf_stability(folds):
     """參數穩定度：每種盤的參數換了幾次、各組參數用了幾段、幾段不出手"""
@@ -4156,7 +4173,7 @@ def _wf_one(smp, dd, crit, etf, alld):
     o_next = alld[alld.index(o_to) + 1] if o_to in alld and alld.index(o_to) + 1 < len(alld) else o_to
     er = etf_period(etf, o_from, o_next) if o_from else None
     R = dict(crit=crit, oos=[str(o_from), str(o_to)], folds=len(folds), etf_hold=er,
-             sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(cap_per_day(sure), etf, alld), all=wf_stats(trades, etf, alld),
+             sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(sure_after_cap(trades), etf, alld), all=wf_stats(trades, etf, alld),
              by_state={st: wf_stats([t for t in sure if t["state"] == st], etf, alld) for st in ("多頭", "震盪")},
              by_half={}, stability=wf_stability(folds), nights=wf_nights(sure, etf, alld, o_from, o_to),
              on_folds={st: sum(1 for f in folds if f["policy"][st]["on"]) for st in ("多頭", "震盪")},
@@ -4171,9 +4188,9 @@ def _wf_one(smp, dd, crit, etf, alld):
 def _wf_log(tag, R, lab):
     log("")
     log("WF【%s・%s】樣本外 %s ~ %s，%d 段" % (tag, lab, R["oos"][0], R["oos"][1], R["folds"]))
-    log("WF " + _wf_line("主數字 確定買得到（收盤沒鎖漲停）", R["sure"], R["etf_hold"]))
+    log("WF " + _wf_line("主數字 確定買得到（收盤沒鎖漲停）", R["sure"], (R.get("nights") or {}).get("etf")))
     log("WF   和同樣那些晚上抱 0050 的差距：%s" % _wf_gap(R["sure"]))
-    log("WF " + _wf_line("  每天最多 %d 檔（分數高先買）" % WF_MAXN, R["sure_cap"]))
+    log("WF " + _wf_line("  每天最多掛 %d 檔（分數高先掛，再看哪些確定買得到）" % WF_MAXN, R["sure_cap"]))
     log("WF " + _wf_line("  參考 假設鎖漲停也買得到", R["all"]))
     for st, S in R["by_state"].items():
         log("WF " + _wf_line("  確定買得到・%s" % st, S))
@@ -4269,7 +4286,7 @@ def holdout_report(samples, hold_samples, test_days, hold_days, alld, etf):
     nxt = alld[alld.index(hold_days[-1]) + 1] if hold_days and hold_days[-1] in alld[:-1] else None
     er = etf_period(etf, hold_days[0], nxt or hold_days[-1]) if hold_days else None
     sure = [t for t in trades if t["sure"]]
-    res.update(etf_hold=er, sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(cap_per_day(sure), etf, alld), all=wf_stats(trades, etf, alld))
+    res.update(etf_hold=er, sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(sure_after_cap(trades), etf, alld), all=wf_stats(trades, etf, alld))
     log("HOLDOUT " + _wf_line("主數字 確定買得到", res["sure"], er))
     log("HOLDOUT   和同樣那些晚上抱 0050 的差距：%s" % _wf_gap(res["sure"]))
     log("HOLDOUT " + _wf_line("  每天最多 %d 檔" % WF_MAXN, res["sure_cap"]))

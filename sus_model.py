@@ -2216,6 +2216,8 @@ def strategy_html(M):
     h = html.escape
     st_now = M.get("state")
     P = ["<h2 id='strategy'>本週機制（每週六自動優化）</h2><div class='card'>"]
+    if OPT_WRITE_PAUSED:
+        P.append("<p class='ex'><b>⏸ %s</b>。週六的優化照跑但不更新下面的參數；緊急煞車暫停的盤也要等恢復寫入或手動解除才會恢復。</p>" % html.escape(OPT_WRITE_PAUSED))
     if not STRAT:
         P.append("<p>還沒有自動優化的結果，先用固定規則：分數 45 分以上、今天收漲停、連續漲停不超過 3 根、隔天 +6%% 停利；多頭正常做、震盪減量、空頭不買。</p></div>")
         return "".join(P)
@@ -3368,6 +3370,10 @@ def research_swing(data, alld, test_days, states, cands):
 
 OPT_TPS = (0.04, 0.06, 0.08)
 OPT_GRID = dict(min_score=(35, 45, 55, 65), max_streak=(1, 2, 3), need_high=(False, True), tp=OPT_TPS)
+# 每週優化暫停寫入（2026-12-17 執行長決定）：現行挑法用勝率排序，會偏向停利最低、分數門檻最低的格子角落，
+# 而且「確定買得到」的優勢扣成本後還不顯著。等新的挑參數標準定案前，data/strategy.json 維持 2026-12-16 的參數（多頭 55／震盪 35／+4%），
+# 每週優化照跑、只印出「如果寫入會挑什麼」。要恢復寫入：把這行改成 None（並經過 CLAUDE.md 的三步檢查）。
+OPT_WRITE_PAUSED = "每週優化暫停寫入，等待新的挑參數標準（2026-12-17 起；參數維持 2026-12-16 的版本）"
 OPT_VALID_DAYS = 40      # 最近幾個交易日當驗證期（挑參數時不看）
 OPT_MIN_N = 30           # 挑選期至少幾筆
 OPT_MIN_VN = 8           # 驗證期至少幾筆
@@ -3599,6 +3605,9 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
     except Exception as ex:
         log("⚠ 做空試跑檢討失敗：%s" % str(ex)[:60])
     print("STRATJSON " + json.dumps(out, ensure_ascii=False), flush=True)
+    if write and OPT_WRITE_PAUSED:
+        log("⚠ %s：這次只印出結果，不寫入 %s" % (OPT_WRITE_PAUSED, STRAT_PATH))
+        write = False
     if write:
         os.makedirs(os.path.dirname(STRAT_PATH), exist_ok=True)
         with open(STRAT_PATH, "w", encoding="utf-8") as f:

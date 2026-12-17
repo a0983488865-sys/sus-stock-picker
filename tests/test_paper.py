@@ -175,8 +175,17 @@ for d_ in tdays:
         samp.append(dict(d=d_, state="多頭", sc=sc_, streak=stk, nh=False, ld1=False, r={0.04: r_, 0.06: r_, 0.08: r_}))
     samp.append(dict(d=d_, state="震盪", sc=70, streak=1, nh=True, ld1=True, r={0.04: -2.0, 0.06: -2.0, 0.08: -2.0}))
 m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
+_paused = m.OPT_WRITE_PAUSED
+with contextlib.redirect_stdout(io.StringIO()):
+    m.optimize_strategy(samp, tdays, write=True)
+check("每週優化暫停寫入時，write=True 也不寫 strategy.json", bool(_paused) and not os.path.exists(m.STRAT_PATH))
+_s0 = m.STRAT; m.STRAT = dict(updated="2026-12-16", period=["2025-12-18", "2026-12-15"], policy={}, stats={})
+check("網站本週機制卡片標示暫停寫入", "暫停寫入" in m.strategy_html({"state": "多頭"}))
+m.STRAT = _s0
+m.OPT_WRITE_PAUSED = None   # 下面測寫入流程本身
 with contextlib.redirect_stdout(io.StringIO()):
     out = m.optimize_strategy(samp, tdays, write=True)
+m.OPT_WRITE_PAUSED = _paused
 pb = out["policy"]["多頭"]
 check("多頭挑到高分、只允許第一根漲停", pb["on"] and pb["min_score"] >= 55 and pb["max_streak"] == 1)
 check("震盪全部虧損 → 不出手", out["policy"]["震盪"]["on"] is False)

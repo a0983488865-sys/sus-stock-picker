@@ -7,6 +7,12 @@ import json, os, sys
 P = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "research", "turn_data.json")
 D = json.load(open(P, encoding="utf-8"))
 days = sorted(d for d in D["idx"] if D["idx"][d])
+# 封存驗證期（holdout.py）：研究只准用封存線以前的資料；驗收時才用 SUS_UNSEAL=1 打開
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from holdout import HOLDOUT_FROM, unsealed
+if not unsealed():
+    days = [d for d in days if d < str(HOLDOUT_FROM)]
+    print("（封存期 %s 以後的資料不用；驗收才用 SUS_UNSEAL=1 打開）" % HOLDOUT_FROM)
 C = [D["idx"][d] for d in days]
 N = len(days)
 DIV, CASH, COST = 0.035, 0.012, 0.002     # 股息殖利率、活存年利率、單邊換倉成本（0050 手續費＋證交稅＋價差）

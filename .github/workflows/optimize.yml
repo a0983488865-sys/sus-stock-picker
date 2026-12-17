@@ -1,6 +1,8 @@
 name: 每週自動優化
 # 每週六用最近 240 個交易日回測多組參數，多頭／震盪各挑勝率最高且最近驗證過關的一組，
 # 寫進 data/strategy.json（每日清單、盤中版讀它決定買進候選），並更新 backtest_summary.json。
+# ⏸ 2026-12-17 起暫停寫入 strategy.json（sus_model.py 的 OPT_WRITE_PAUSED）：等待新的挑參數標準，
+#    參數維持 2026-12-16 的版本；這裡照跑，只在 log 印出「如果寫入會挑什麼」。資料只用封存線（holdout.py）以前。
 on:
   schedule:
     - cron: "41 1 * * 6"   # 台灣時間週六 09:41
@@ -23,7 +25,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 回測＋挑參數
+      - name: 回測＋挑參數（暫停寫入 strategy.json，只印結果）
         env:
           TZ: Asia/Taipei
           SUS_OPT: "1"

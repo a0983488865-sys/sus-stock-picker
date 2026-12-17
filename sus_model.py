@@ -4048,7 +4048,7 @@ def run_backtest(days=60, workers=4, outdir=None):
     rows = []
     states = {}; cands = {}
     # 處置股歷史（和實盤 evaluate 用同樣的加分規則）
-    if (alld[-1] - test_days[0]).days <= 500:
+    if (alld[-1] - test_days[0]).days <= 900:   # 一般回測（含封存期約 1.5 年）照舊一次查完
         drecs = sorted(set(disposal_history(test_days[0] - datetime.timedelta(days=45), alld[-1])))
     else:   # 很長的期間分段抓（交易所一次查詢可能有筆數上限）
         drecs = []; a_ = test_days[0] - datetime.timedelta(days=45)

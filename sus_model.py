@@ -3772,7 +3772,15 @@ def wf_stats(trades, etf=None, alld=None):
     cum = 1.0
     for d in sorted(byd):
         cum *= 1 + sum(byd[d]) / len(byd[d]) / 100
-    out = dict(n=n, days=len(byd), win=round(win, 1), lb=wilson_lb(win, n), avg=round(avg, 2), avg_lb=round(avg - 1.645 * sd / math.sqrt(n), 2) if n > 1 else None,
+    # 平均報酬的下界：同一天的單會一起漲跌，按日分群（每天的單加總當一群）算標準誤，比把每筆當獨立保守
+    g = len(byd)
+    if g > 1:
+        tot = [sum(byd[d]) - avg * len(byd[d]) for d in byd]
+        se = math.sqrt(sum(t * t for t in tot) * g / (g - 1)) / n
+        avg_lb = round(avg - 1.645 * se, 2)
+    else:
+        avg_lb = None
+    out = dict(n=n, days=g, win=round(win, 1), lb=wilson_lb(win, n), avg=round(avg, 2), avg_lb=avg_lb, avg_lb_iid=round(avg - 1.645 * sd / math.sqrt(n), 2) if n > 1 else None,
                cum=round((cum - 1) * 100, 1), first=str(min(byd)), last=str(max(byd)))
     if etf and alld:
         nx = {alld[i]: alld[i + 1] for i in range(len(alld) - 1)}
@@ -3856,7 +3864,7 @@ def wf_stability(folds):
 def _wf_line(tag, S, etf_ret=None):
     if not S.get("n"):
         return "%s：0 筆" % tag
-    return ("%s：%d 筆（%d 天）%s ~ %s｜平均 %+.2f%%（95%% 下界 %s）｜勝率 %.0f%%、Wilson 下界 %.0f%%｜同日平分複利累積 %+.1f%%%s%s" % (
+    return ("%s：%d 筆（%d 天）%s ~ %s｜平均 %+.2f%%（95%% 下界 %s，按日分群）｜勝率 %.0f%%、Wilson 下界 %.0f%%｜同日平分複利累積 %+.1f%%%s%s" % (
         tag, S["n"], S["days"], S["first"], S["last"], S["avg"], ("%+.2f%%" % S["avg_lb"]) if S.get("avg_lb") is not None else "-", S["win"], S["lb"], S["cum"],
         ("｜同樣那些晚上抱 0050 平均 %+.3f%%" % S["etf_same_nights"]) if S.get("etf_same_nights") is not None else "",
         ("｜同期間一直抱 0050 %+.1f%%" % etf_ret) if etf_ret is not None else ""))
@@ -3891,7 +3899,7 @@ def run_walkforward_report(samples, px_samples, test_days, alld, etf, cov):
             R["by_half"].setdefault("%dH%d" % (t["d"].year, 1 if t["d"].month <= 6 else 2), []).append(t)
         R["by_half"] = {k: wf_stats(v, etf, alld) for k, v in sorted(R["by_half"].items())}
         log("")
-        log("WF【%s】樣本外 %s ~ %s，%d 段%s" % (tag, o_from, o_to, len(folds), "（⚠ 用日K近似 13:00，會偷看收盤和收盤後的大盤狀態，只列參考）" if tag != "盤中" else "（A 組規則：13:00 盤中選股）"))
+        log("WF【%s】樣本外 %s ~ %s，%d 段%s" % (tag, o_from, o_to, len(folds), "（⚠ 用日K近似 13:00，會偷看收盤和收盤後的大盤狀態，只列參考；日K看不出 13:00 漲停、收盤打開的單，所以「確定買得到」必然 0 筆，這串只能看假設買得到的樂觀版）" if tag != "盤中" else "（A 組規則：13:00 盤中選股）"))
         log("WF " + _wf_line("主數字 確定買得到（收盤沒鎖漲停）", R["sure"], er))
         log("WF " + _wf_line("  每天最多 %d 檔（分數高先買）" % WF_MAXN, R["sure_cap"]))
         log("WF " + _wf_line("  參考 假設鎖漲停也買得到", R["all"]))

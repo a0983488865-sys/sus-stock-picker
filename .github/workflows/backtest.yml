@@ -3,17 +3,26 @@ on:
   workflow_dispatch:
     inputs:
       days:
-        description: "回測天數"
+        description: "回測天數（封存線 holdout.py HOLDOUT_FROM 以前的交易日）"
         default: "60"
       extra:
         description: "處置股/外資研究（1=做，較慢）"
+        default: "0"
+      wf:
+        description: "滾動驗證（1=做；建議 days=1100、range=5y，約 1~3 小時）"
+        default: "0"
+      range:
+        description: "日K回溯範圍（Yahoo range；滾動驗證用 5y）"
+        default: "2y"
+      unseal:
+        description: "驗收：打開封存期單獨列出（1=打開；只在驗收時用）"
         default: "0"
 permissions:
   contents: read
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,7 +32,18 @@ jobs:
       - name: 回測
         env:
           TZ: Asia/Taipei
-          SUS_DUMP: "1"
+          SUS_DUMP: ${{ github.event.inputs.wf == '1' && '0' || '1' }}
           SUS_EXTRA: ${{ github.event.inputs.extra }}
-          SUS_SWING: "1"
+          SUS_SWING: ${{ github.event.inputs.wf == '1' && '0' || '1' }}
+          SUS_WF: ${{ github.event.inputs.wf }}
+          SUS_RANGE: ${{ github.event.inputs.range }}
+          SUS_UNSEAL: ${{ github.event.inputs.unseal }}
+          SUS_SHORT: ${{ github.event.inputs.wf == '1' && '0' || '1' }}
+          SUS_GONE_BUDGET: ${{ github.event.inputs.wf == '1' && '1800' || '' }}
         run: python sus_model.py --backtest ${{ github.event.inputs.days }}
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event.inputs.wf == '1'
+        with:
+          name: wf_result
+          path: wf_result.json
+          if-no-files-found: ignore

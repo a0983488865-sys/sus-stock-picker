@@ -581,6 +581,13 @@ check("每週優化：期間和驗證期都在封存線以前，並記下封存�
 m.load_strategy = lambda: dict(updated=str(HF + datetime.timedelta(days=5)), policy={"多頭": dict(on=True, min_score=45, max_streak=3, need_high=False, tp=0.06)}, forward=[])
 o3 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
 check("上次更新已在封存期 → 不做「之後真實」檢討（不偷看封存期）", o3["forward"] == [])
+_oldP = dict(on=True, min_score=35, max_streak=1, need_high=False, tp=0.04)
+m.load_strategy = lambda: dict(updated="2026-12-16", policy={"多頭": dict(_oldP)}, meta=dict(min_vwin=70, switch=6.0), forward=[])
+o4 = m.optimize_strategy(base_, pre_days)
+check("上次機制沒用同一條封存線挑 → 不沿用它的參數（從預設重挑）和門檻", o4["policy"] == o1["policy"] and o4["meta"]["min_vwin"] == m.OPT_MIN_VWIN)
+m.load_strategy = lambda: dict(o1, policy={"多頭": dict(o1["policy"]["多頭"], min_score=35)})
+o5 = m.optimize_strategy(base_, pre_days)
+check("上次機制是同一條封存線挑的 → 照舊規則沿用現行參數（仍過關就不換）", o5["policy"]["多頭"]["min_score"] == 35 and o5["stats"]["多頭"]["passed"] > 0)
 # 滾動驗證：每一段只用之前的資料挑參數；改掉未來的樣本，不影響之前每一段挑到的參數
 wd = [HF - datetime.timedelta(days=400 - k) for k in range(400)]
 def _ws(seed):

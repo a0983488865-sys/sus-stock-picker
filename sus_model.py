@@ -3521,6 +3521,11 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
         log("封存期（%s 以後）的 %d 筆樣本不用來挑參數" % (HOLDOUT_FROM, nh0 - len(samples)))
     cut = test_days[-OPT_VALID_DAYS] if len(test_days) > OPT_VALID_DAYS else test_days[0]
     old = load_strategy()
+    # 上次的機制不是用同一條封存線挑的（例如設立封存期以前、用含封存期的資料挑的）→ 不沿用它的參數和門檻當「現行」，
+    # 否則「現行參數仍過關就不換」會把用封存期資料挑出來的參數帶過來
+    fresh = old.get("holdout_from") != str(HOLDOUT_FROM)
+    if fresh and old.get("policy"):
+        log("上次的機制不是用封存線 %s 以前的資料挑的 → 這次從書上的預設參數重新挑、門檻用預設" % HOLDOUT_FROM)
     now = str(tw_now().date())
     out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), holdout_from=str(HOLDOUT_FROM), policy={}, stats={},
                monthly={}, history=list(old.get("history") or [])[-30:], forward=list(old.get("forward") or [])[-40:])
@@ -3539,7 +3544,7 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
             out["forward"].append(dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"]))
             log("檢討 %s：上次（%s）預期勝率 %s%%，之後真實 %d 筆、勝率 %.0f%%、平均 %+.2f%%" % (st, old["updated"], exp_, r_["n"], r_["win"], r_["avg"]))
     # 2) 依檢討結果調整這次挑參數的門檻（遞迴：門檻本身也從結果學習）。只用封存線以前做的檢討
-    meta = meta_adjust(old.get("meta"), [f for f in out["forward"] if not is_sealed(f.get("date") or "2000-01-01")])
+    meta = meta_adjust(None if fresh else old.get("meta"), [] if fresh else [f for f in out["forward"] if not is_sealed(f.get("date") or "2000-01-01")])
     out["meta"] = meta
     vwin, switch = meta["min_vwin"], meta["switch"]
     log("挑參數門檻：驗證勝率 ≥%d%%、換參數要多 %.0f 個百分點（%s）" % (vwin, switch, meta["note"]))
@@ -3549,7 +3554,7 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
     for st in ("多頭", "震盪"):
         rows = [x for x in samples if x["state"] == st]
         tr = [x for x in rows if x["d"] < cut]; va = [x for x in rows if x["d"] >= cut]
-        cur = dict(DEFAULT_POLICY, **((old.get("policy") or {}).get(st) or {}))
+        cur = dict(DEFAULT_POLICY, **({} if fresh else ((old.get("policy") or {}).get(st) or {})))
         chosen, a, b, why, cands = opt_select(tr, va, combos, cur, vwin, switch)
         out["policy"][st] = chosen
         # 保守對照：選定參數只算「確定買得到」（收盤沒鎖漲停）的樣本；舊樣本沒有 sure 欄位的不算

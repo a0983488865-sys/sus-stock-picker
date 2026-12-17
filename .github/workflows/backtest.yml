@@ -17,6 +17,9 @@ on:
       unseal:
         description: "驗收：打開封存期單獨列出（1=打開；只在驗收時用）"
         default: "0"
+      opt:
+        description: "順便跑每週優化、只印出會挑什麼（1=跑；不寫入 strategy.json）"
+        default: "0"
 permissions:
   contents: read
 jobs:
@@ -40,6 +43,7 @@ jobs:
           SUS_UNSEAL: ${{ github.event.inputs.unseal }}
           SUS_SHORT: ${{ github.event.inputs.wf == '1' && '0' || '1' }}
           SUS_GONE_BUDGET: ${{ github.event.inputs.wf == '1' && '1800' || '' }}
+          SUS_OPT: ${{ github.event.inputs.opt }}
         run: python sus_model.py --backtest ${{ github.event.inputs.days }}
       - uses: actions/upload-artifact@v4
         if: always() && github.event.inputs.wf == '1'

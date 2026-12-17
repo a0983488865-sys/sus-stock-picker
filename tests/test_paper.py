@@ -278,7 +278,7 @@ check("本週機制卡片的空頭列顯示做空試跑", "做空試跑（S 組"
 m.STRAT = {}
 # 空頭實驗室：做多和做空用同一套標準比
 import itertools as _it
-D0 = D(2026, 1, 5)
+D0 = D(2025, 11, 3)   # 整段要在封存期（holdout.HOLDOUT_FROM）以前
 days_ = [D0 + datetime.timedelta(days=k) for k in range(200)]
 cut_ = days_[150]
 samp = [dict(d=d, state="空頭", sc=60, streak=1, nh=False, ld1=False, r={0.04: (3.0 if k % 3 else -2.0), 0.06: -1.0, 0.08: -1.0}) for k, d in enumerate(days_)]
@@ -548,6 +548,69 @@ fake_net(new_ledger([a8]), dict(date="2026-12-17", picks=[], picks_r=[]))
 o = next(o for o in m.update_paper([], D(2026, 12, 17), "震盪")["orders"] if o["code"] == "8101")
 check("隔天用記下的 +8%% 停利賣在 %s（不是震盪的 +4%%）" % m.round_down_tick(55 * 1.08), o["st"] == "closed" and abs(o["sell"] - m.round_down_tick(55 * 1.08)) < 1e-9)
 m.STRAT = {}
+
+# ---- 封存驗證期（holdout.py）：每週優化、滾動驗證、研究程式都不准用封存線以後的資料
+import holdout as HO
+HF = HO.HOLDOUT_FROM
+check("封存線：sus_model 用的是 holdout.py 的同一條", m.HOLDOUT_FROM == HF)
+check("封存線只能往後移、最後一筆紀錄就是現在的封存線", [x[1] for x in HO.HOLDOUT_LOG] == sorted(x[1] for x in HO.HOLDOUT_LOG) and HO.HOLDOUT_LOG[-1][1] == str(HF))
+check("封存期至少已累積約 %d 個交易日才算數（封存線不能設在最近）" % HO.HOLDOUT_MIN_DAYS, (datetime.date.today() - HF).days >= HO.HOLDOUT_MIN_DAYS * 7 // 5)
+_env = dict(os.environ)
+os.environ["SUS_UNSEAL"] = "1"; os.environ["SUS_OPT_WRITE"] = "1"
+check("寫入每週機制時就算設了 SUS_UNSEAL 也不打開封存期", not HO.unsealed())
+os.environ.pop("SUS_OPT_WRITE")
+check("只有驗收（SUS_UNSEAL=1、不寫入）才打開", HO.unsealed())
+os.environ.clear(); os.environ.update(_env)
+try:
+    HO.assert_no_holdout([dict(d=HF)], "x"); _raised = False
+except RuntimeError:
+    _raised = True
+check("挑參數防呆：樣本有封存期的日子就停下來", _raised)
+# 每週優化：封存期的樣本再好也不能影響挑出來的參數和成績
+m.load_strategy = lambda: {}
+pre_days = [HF - datetime.timedelta(days=200 - k) for k in range(200)]
+hold_ = [HF + datetime.timedelta(days=k) for k in range(60)]
+base_ = [dict(d=pre_days[k % 200], state="多頭", sc=50, streak=1, nh=False, ld1=False, sure=(k % 5 == 0),
+              r={tp_: (2.0 if k % 4 else -2.0) for tp_ in m.OPT_TPS}) for k in range(600)]
+leak_ = [dict(d=hold_[k % 60], state="多頭", sc=70, streak=1, nh=True, ld1=False, sure=True,
+              r={tp_: (9.0 if tp_ == 0.08 else -5.0) for tp_ in m.OPT_TPS}) for k in range(600)]
+o1 = m.optimize_strategy(base_, pre_days)
+o2 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
+check("每週優化：加了封存期的樣本，挑到的參數和成績完全一樣", o1["policy"] == o2["policy"] and o1["stats"] == o2["stats"] and o1["monthly"] == o2["monthly"])
+check("每週優化：期間和驗證期都在封存線以前，並記下封存線", o2["period"][1] < str(HF) and o2["valid_from"] < str(HF) and o2["holdout_from"] == str(HF))
+m.load_strategy = lambda: dict(updated=str(HF + datetime.timedelta(days=5)), policy={"多頭": dict(on=True, min_score=45, max_streak=3, need_high=False, tp=0.06)}, forward=[])
+o3 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
+check("上次更新已在封存期 → 不做「之後真實」檢討（不偷看封存期）", o3["forward"] == [])
+# 滾動驗證：每一段只用之前的資料挑參數；改掉未來的樣本，不影響之前每一段挑到的參數
+wd = [HF - datetime.timedelta(days=400 - k) for k in range(400)]
+def _ws(seed):
+    out = []
+    for k, d in enumerate(wd):
+        for j in range(4):
+            good = (k * 7 + j * 3 + seed * (k > 300)) % 5 != 0
+            out.append(dict(d=d, state="多頭" if k % 3 else "震盪", sc=40 + (j * 10), streak=1 + j % 3, nh=bool(j % 2), ld1=False, sure=(j == 0),
+                            r={0.04: (1.5 if good else -2.5), 0.06: (2.0 if good and j % 2 else -3.0), 0.08: (3.0 if good and k < 200 else -4.0)}))
+    return out
+fA, tA = m.walk_forward(_ws(0), wd)
+fB, tB = m.walk_forward(_ws(1), wd)
+first_change = 300
+eq_prefix = [a["policy"] == b["policy"] for a, b in zip(fA, fB) if a["start"] <= str(wd[first_change])]
+check("滾動驗證：第 %d 天以後的資料不同，之前每一段的參數完全一樣（%d 段）" % (first_change, len(eq_prefix)), eq_prefix and all(eq_prefix))
+check("滾動驗證：每段挑參數的最後一天都早於該段第一天（空 1 天）", all(f["train"][1] < f["start"] and wd.index(datetime.date.fromisoformat(f["start"])) - wd.index(datetime.date.fromisoformat(f["train"][1])) == 1 + m.WF_EMBARGO for f in fA))
+check("滾動驗證：樣本外的單都落在自己那一段、而且在第一段開始之後", tA and all(t["d"] >= datetime.date.fromisoformat(fA[0]["start"]) for t in tA))
+try:
+    m.walk_forward(_ws(0), wd + [HF]); _raised = False
+except RuntimeError:
+    _raised = True
+check("滾動驗證：日期含封存期就停下來", _raised)
+S_ = m.wf_stats([dict(d=wd[0], r=2.0), dict(d=wd[0], r=-1.0), dict(d=wd[1], r=1.0)])
+check("滾動驗證成績：平均、Wilson 下界、同日平分複利", S_["n"] == 3 and abs(S_["avg"] - 0.67) < 0.01 and S_["lb"] == m.wilson_lb(200 / 3, 3) and abs(S_["cum"] - round(((1.005) * 1.01 - 1) * 100, 1)) < 1e-9)
+check("每天最多 3 檔：同一天分數高的先買", [t["sc"] for t in m.cap_per_day([dict(d=wd[0], sc=s_, r=0) for s_ in (50, 90, 70, 60)])] == [90, 70, 60])
+check("同期 0050：前一個收盤買、到期末收盤（還原）", m.etf_period({wd[0]: 100.0, wd[1]: 101.0, wd[2]: 110.0}, wd[1], wd[2]) == 10.0)
+for _t in ("tools/turn_analyze.py", "tools/core_analyze.py"):
+    _src = open(os.path.join(HERE, "..", _t), encoding="utf-8").read()
+    check("研究程式 %s 只用封存線以前的資料" % _t, "from holdout import" in _src and "HOLDOUT_FROM" in _src)
+m.load_strategy = lambda: {}
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

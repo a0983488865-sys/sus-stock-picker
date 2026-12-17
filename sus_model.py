@@ -10,6 +10,8 @@
 """
 import sys, os, json, re, time, math, datetime, html, webbrowser, traceback
 import urllib.request, urllib.error, ssl
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from holdout import HOLDOUT_FROM, unsealed, is_sealed, before_holdout, assert_no_holdout
 
 VERSION = "v2 (2026-12-09)"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -3469,7 +3471,7 @@ def bear_lab(samples, short_rows, cut, combos, vwin, old, now):
     # 上次的第一名，在上次更新之後的空頭日表現（真正的樣本外）
     fw = None
     pk = old.get("bear_pick")
-    if pk and old.get("updated"):
+    if pk and old.get("updated") and not is_sealed(old["updated"]):
         if pk.get("side") == "做多":
             r_ = _opt_stats([x for x in rows if str(x["d"]) > old["updated"]], dict(DEFAULT_POLICY, **pk["P"]))
         else:
@@ -3477,19 +3479,56 @@ def bear_lab(samples, short_rows, cut, combos, vwin, old, now):
         fw = dict(date=now, name=pk["name"], expected=pk.get("expected"), n=r_["n"], win=r_["win"], avg=r_["avg"])
     return M, fw
 
+def opt_select(tr, va, combos, cur, vwin, switch):
+    """每週優化挑參數的核心（每週優化和滾動驗證共用，確保兩邊挑法一模一樣）。
+    tr＝挑選期樣本、va＝驗證期樣本（都必須是封存期以前的）、cur＝現行參數。回傳 (chosen, 挑選期成績, 驗證期成績, 原因, 過關組合)"""
+    def ok(P):
+        a, b = _opt_stats(tr, P), _opt_stats(va, P)
+        good = a["n"] >= OPT_MIN_N and a["avg"] >= OPT_MIN_AVG and b["n"] >= OPT_MIN_VN and b["win"] >= vwin and b["avg"] > 0
+        return good, a, b
+    cands = []
+    for P in combos:
+        good, a, b = ok(P)
+        if good:
+            cands.append((wilson_lb(a["win"], a["n"]), a["avg"], P, a, b))
+    cands.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    cur_ok, ca, cb = ok(cur)
+    if cands:
+        best = cands[0]
+        if cur.get("on") and cur_ok and best[0] < wilson_lb(ca["win"], ca["n"]) + switch:
+            return dict(cur, on=True), ca, cb, "現行參數仍過關，新組合沒有明顯比較好，維持不變", cands
+        return dict(best[2], on=True), best[3], best[4], "挑選期勝率最高且最近驗證過關", cands
+    return dict(cur, on=False), ca, cb, "沒有任何一組參數在挑選期和最近驗證都過關 → 這種盤不出手", cands
+
+def opt_combos():
+    import itertools
+    keys = list(OPT_GRID)
+    return [dict(zip(keys, v)) for v in itertools.product(*(OPT_GRID[k] for k in keys))]
+
 def optimize_strategy(samples, test_days, write=False, short_rows=None):
     """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
     排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
     門檻：挑選期 ≥OPT_MIN_N 筆、平均 ≥OPT_MIN_AVG%；驗證期（最近 OPT_VALID_DAYS 天）≥OPT_MIN_VN 筆、勝率 ≥OPT_MIN_VWIN%、平均 >0。
-    現行參數仍過關時，新參數挑選期勝率要高 OPT_SWITCH 個百分點以上才換。沒有任何一組過關 → 這種盤不出手。"""
-    import itertools
+    現行參數仍過關時，新參數挑選期勝率要高 OPT_SWITCH 個百分點以上才換。沒有任何一組過關 → 這種盤不出手。
+    封存期（holdout.HOLDOUT_FROM 以後）的樣本一律先丟掉，挑選期、驗證期、檢討、空頭實驗室都只用封存線以前的資料。"""
+    nh0 = len(samples)
+    samples = before_holdout(samples); test_days = before_holdout(test_days)
+    short_rows = before_holdout(short_rows) if short_rows else short_rows
+    assert_no_holdout(samples, "每週優化樣本"); assert_no_holdout(test_days, "每週優化日期")
+    if not test_days:
+        raise RuntimeError("封存線 %s 以前沒有回測日" % HOLDOUT_FROM)
+    if nh0 != len(samples):
+        log("封存期（%s 以後）的 %d 筆樣本不用來挑參數" % (HOLDOUT_FROM, nh0 - len(samples)))
     cut = test_days[-OPT_VALID_DAYS] if len(test_days) > OPT_VALID_DAYS else test_days[0]
     old = load_strategy()
     now = str(tw_now().date())
-    out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), policy={}, stats={},
+    out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), holdout_from=str(HOLDOUT_FROM), policy={}, stats={},
                monthly={}, history=list(old.get("history") or [])[-30:], forward=list(old.get("forward") or [])[-40:])
     # 1) 檢討上一次：上次選的參數，在上次更新之後的真實日子裡做得怎樣（這段資料當時還沒發生＝真正的樣本外）
-    if old.get("updated"):
+    #    上次更新已經在封存期裡 → 之後的日子都在封存期，不檢討（封存期的成績只在驗收時打開）
+    if old.get("updated") and is_sealed(old["updated"]):
+        log("檢討：上次更新 %s 已在封存期（%s 以後），之後的成績留到驗收才看" % (old["updated"], HOLDOUT_FROM))
+    elif old.get("updated"):
         for st in ("多頭", "震盪"):
             P0 = (old.get("policy") or {}).get(st)
             if not P0 or not P0.get("on"):
@@ -3499,38 +3538,19 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
             exp_ = (((old.get("stats") or {}).get(st) or {}).get("valid") or {}).get("win")
             out["forward"].append(dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"]))
             log("檢討 %s：上次（%s）預期勝率 %s%%，之後真實 %d 筆、勝率 %.0f%%、平均 %+.2f%%" % (st, old["updated"], exp_, r_["n"], r_["win"], r_["avg"]))
-    # 2) 依檢討結果調整這次挑參數的門檻（遞迴：門檻本身也從結果學習）
-    meta = meta_adjust(old.get("meta"), out["forward"])
+    # 2) 依檢討結果調整這次挑參數的門檻（遞迴：門檻本身也從結果學習）。只用封存線以前做的檢討
+    meta = meta_adjust(old.get("meta"), [f for f in out["forward"] if not is_sealed(f.get("date") or "2000-01-01")])
     out["meta"] = meta
     vwin, switch = meta["min_vwin"], meta["switch"]
     log("挑參數門檻：驗證勝率 ≥%d%%、換參數要多 %.0f 個百分點（%s）" % (vwin, switch, meta["note"]))
-    keys = list(OPT_GRID)
-    combos = [dict(zip(keys, v)) for v in itertools.product(*(OPT_GRID[k] for k in keys))]
+    combos = opt_combos()
     log("")
-    log("==== 每週自動優化（%s ~ %s，驗證期從 %s 起；%d 組參數 × 多頭/震盪）====" % (test_days[0], test_days[-1], cut, len(combos)))
+    log("==== 每週自動優化（%s ~ %s，驗證期從 %s 起；%d 組參數 × 多頭/震盪；封存期 %s 以後不用）====" % (test_days[0], test_days[-1], cut, len(combos), HOLDOUT_FROM))
     for st in ("多頭", "震盪"):
         rows = [x for x in samples if x["state"] == st]
         tr = [x for x in rows if x["d"] < cut]; va = [x for x in rows if x["d"] >= cut]
-        def ok(P):
-            a, b = _opt_stats(tr, P), _opt_stats(va, P)
-            good = a["n"] >= OPT_MIN_N and a["avg"] >= OPT_MIN_AVG and b["n"] >= OPT_MIN_VN and b["win"] >= vwin and b["avg"] > 0
-            return good, a, b
-        cands = []
-        for P in combos:
-            good, a, b = ok(P)
-            if good:
-                cands.append((wilson_lb(a["win"], a["n"]), a["avg"], P, a, b))
-        cands.sort(key=lambda t: (t[0], t[1]), reverse=True)
         cur = dict(DEFAULT_POLICY, **((old.get("policy") or {}).get(st) or {}))
-        cur_ok, ca, cb = ok(cur)
-        if cands:
-            best = cands[0]
-            if cur.get("on") and cur_ok and best[0] < wilson_lb(ca["win"], ca["n"]) + switch:
-                chosen, a, b, why = dict(cur, on=True), ca, cb, "現行參數仍過關，新組合沒有明顯比較好，維持不變"
-            else:
-                chosen, a, b, why = dict(best[2], on=True), best[3], best[4], "挑選期勝率最高且最近驗證過關"
-        else:
-            chosen, a, b, why = dict(cur, on=False), ca, cb, "沒有任何一組參數在挑選期和最近驗證都過關 → 這種盤不出手"
+        chosen, a, b, why, cands = opt_select(tr, va, combos, cur, vwin, switch)
         out["policy"][st] = chosen
         # 保守對照：選定參數只算「確定買得到」（收盤沒鎖漲停）的樣本；舊樣本沒有 sure 欄位的不算
         sure = _opt_stats([x for x in rows if x.get("sure")], chosen) if any("sure" in x for x in rows) else None
@@ -3705,17 +3725,231 @@ def exchange_history(code, mkt, d0, d1):
         for k in ("o", "h", "l", "c"): b[k] = round(b[k], 2)
     return bars
 
+# ---------------------------------------------------------------- 滾動驗證（walk-forward）與封存期驗收
+WF_TRAIN = 240    # 每一段挑參數用之前幾個交易日（和每週優化一樣 240 天，其中最後 OPT_VALID_DAYS 天當驗證期）
+WF_MIN_TRAIN = 120  # 前面資料不到 240 天時，至少要有這麼多天才開始
+WF_STEP = 5       # 每 5 個交易日重新挑一次（和每週六優化一樣），挑完用在接下來 5 天沒看過的資料
+WF_EMBARGO = 1    # 挑參數的最後一天的隔天才知道報酬 → 空出 1 天，避免用到樣本外第一天的價格
+WF_MAXN = SAT_MAXN  # 實盤每天最多買幾檔（另列「每天最多 3 檔」的成績當對照）
+
+def fetch_0050_adj(rng="5y"):
+    """0050 日K 還原收盤（含配息、分割），{日期: 收盤}。Yahoo 的 close 已調整分割但沒含配息，所以用 adjclose"""
+    url = YAHOO.replace("includeAdjustedClose=false", "includeAdjustedClose=true").format(h=1, sym="0050.TW", rng=rng, itv="1d")
+    res = http_json(url, tries=3)["chart"]["result"][0]
+    ts = res.get("timestamp") or []
+    adj = ((res.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
+    tz = datetime.timezone(datetime.timedelta(hours=8))
+    out = {}
+    for t, a in zip(ts, adj):
+        if a:
+            out[datetime.datetime.fromtimestamp(t, tz=tz).date()] = a
+    if len(out) < 50:
+        raise RuntimeError("0050 還原收盤只有 %d 筆" % len(out))
+    return out
+
+def _etf_px(etf, d):
+    ks = [k for k in etf if k <= d]
+    return etf[max(ks)] if ks else None
+
+def wf_stats(trades, etf=None, alld=None):
+    """成績：主數字＝平均報酬（已扣成本）和 Wilson 下界（勝率 95% 單邊保守估計），另列平均報酬的 95% 單邊下界、
+    同日平分逐日複利的累積、同樣那些晚上抱 0050（買進日收盤→隔天收盤，還原含配息）的平均，以及同期間一直抱 0050。"""
+    n = len(trades)
+    if not n:
+        return dict(n=0)
+    rs = [t["r"] for t in trades]
+    avg = sum(rs) / n
+    sd = math.sqrt(sum((r - avg) ** 2 for r in rs) / (n - 1)) if n > 1 else 0.0
+    win = sum(1 for r in rs if r > 0) * 100.0 / n
+    byd = {}
+    for t in trades:
+        byd.setdefault(t["d"], []).append(t["r"])
+    cum = 1.0
+    for d in sorted(byd):
+        cum *= 1 + sum(byd[d]) / len(byd[d]) / 100
+    out = dict(n=n, days=len(byd), win=round(win, 1), lb=wilson_lb(win, n), avg=round(avg, 2), avg_lb=round(avg - 1.645 * sd / math.sqrt(n), 2) if n > 1 else None,
+               cum=round((cum - 1) * 100, 1), first=str(min(byd)), last=str(max(byd)))
+    if etf and alld:
+        nx = {alld[i]: alld[i + 1] for i in range(len(alld) - 1)}
+        er = []
+        for t in trades:
+            a, b = _etf_px(etf, t["d"]), _etf_px(etf, nx.get(t["d"], t["d"]))
+            if a and b:
+                er.append((b / a - 1) * 100)
+        if er:
+            out["etf_same_nights"] = round(sum(er) / len(er), 3)
+    return out
+
+def etf_period(etf, d_from, d_to):
+    """同期間一直抱 0050：d_from 前一個收盤買、d_to 收盤賣（還原含配息）"""
+    if not etf:
+        return None
+    ks = sorted(etf)
+    pre = [k for k in ks if k < d_from]
+    end = [k for k in ks if k <= d_to]
+    if not pre or not end:
+        return None
+    return round((etf[end[-1]] / etf[pre[-1]] - 1) * 100, 1)
+
+def walk_forward(samples, days, train=WF_TRAIN, min_train=WF_MIN_TRAIN, step=WF_STEP, embargo=WF_EMBARGO, valid=OPT_VALID_DAYS):
+    """滾動驗證：每一段只用「之前」的樣本，照每週優化同一套挑法（opt_select）挑參數，
+    再用在接下來 step 天沒看過的樣本上計分。days＝依序的交易日（不可含封存期）；samples＝每週優化樣本格式。
+    回傳 (folds, trades)：folds 每段挑到的參數；trades 樣本外的每一筆（含 sure＝確定買得到、P＝當時參數）。"""
+    assert_no_holdout(days, "滾動驗證日期"); assert_no_holdout(samples, "滾動驗證樣本")
+    combos = opt_combos()
+    pos = {d: i for i, d in enumerate(days)}
+    byi = {}
+    for x in samples:
+        if x["d"] in pos:
+            byi.setdefault(pos[x["d"]], []).append(x)
+    cur = {st: dict(DEFAULT_POLICY) for st in ("多頭", "震盪")}
+    folds, trades = [], []
+    k = min_train + embargo
+    while k < len(days):
+        lo, hi = max(0, k - embargo - train), k - embargo        # 挑參數用 days[lo:hi]，全部在 days[k] 以前、還空出 embargo 天
+        cut_i = max(lo, hi - valid)
+        f = dict(start=str(days[k]), end=str(days[min(k + step, len(days)) - 1]), train=[str(days[lo]), str(days[hi - 1])], policy={})
+        for st in ("多頭", "震盪"):
+            tr = [x for i in range(lo, cut_i) for x in byi.get(i, []) if x["state"] == st]
+            va = [x for i in range(cut_i, hi) for x in byi.get(i, []) if x["state"] == st]
+            chosen, a, b, why, cands = opt_select(tr, va, combos, cur[st], OPT_MIN_VWIN, OPT_SWITCH)
+            cur[st] = chosen
+            f["policy"][st] = dict(chosen, train_n=a["n"], valid_n=b["n"], passed=len(cands))
+        for i in range(k, min(k + step, len(days))):
+            for x in byi.get(i, []):
+                P = cur.get(x["state"])
+                if not P or not P.get("on"):
+                    continue
+                if x["sc"] >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]) and P["tp"] in x["r"]:
+                    trades.append(dict(d=x["d"], state=x["state"], r=x["r"][P["tp"]], sure=bool(x.get("sure")), sc=x["sc"], P=_pkey(P)))
+        folds.append(f)
+        k += step
+    return folds, trades
+
+def _pkey(P):
+    return "分≥%d 連≤%d %s +%d%%" % (P["min_score"], P["max_streak"], "新高" if P["need_high"] else "不限", round(P["tp"] * 100))
+
+def cap_per_day(trades, n=WF_MAXN):
+    """實盤每天最多 n 檔：同一天依分數高的先買"""
+    byd = {}
+    for t in trades:
+        byd.setdefault(t["d"], []).append(t)
+    return [t for d in sorted(byd) for t in sorted(byd[d], key=lambda t: -t["sc"])[:n]]
+
+def wf_stability(folds):
+    """參數穩定度：每種盤的參數換了幾次、各組參數用了幾段、幾段不出手"""
+    out = {}
+    for st in ("多頭", "震盪"):
+        seq = [(_pkey(f["policy"][st]) if f["policy"][st]["on"] else "不出手") for f in folds]
+        ch = sum(1 for a, b in zip(seq, seq[1:]) if a != b)
+        cnt = {}
+        for x in seq:
+            cnt[x] = cnt.get(x, 0) + 1
+        out[st] = dict(folds=len(seq), changes=ch, off=cnt.get("不出手", 0), sets=sorted(cnt.items(), key=lambda t: -t[1]))
+    return out
+
+def _wf_line(tag, S, etf_ret=None):
+    if not S.get("n"):
+        return "%s：0 筆" % tag
+    return ("%s：%d 筆（%d 天）%s ~ %s｜平均 %+.2f%%（95%% 下界 %s）｜勝率 %.0f%%、Wilson 下界 %.0f%%｜同日平分複利累積 %+.1f%%%s%s" % (
+        tag, S["n"], S["days"], S["first"], S["last"], S["avg"], ("%+.2f%%" % S["avg_lb"]) if S.get("avg_lb") is not None else "-", S["win"], S["lb"], S["cum"],
+        ("｜同樣那些晚上抱 0050 平均 %+.3f%%" % S["etf_same_nights"]) if S.get("etf_same_nights") is not None else "",
+        ("｜同期間一直抱 0050 %+.1f%%" % etf_ret) if etf_ret is not None else ""))
+
+def run_walkforward_report(samples, px_samples, test_days, alld, etf, cov):
+    """滾動驗證報告：主統計＝有 13:00 盤中資料的日子（A 組規則）；日K近似的日子單獨列、不混進主統計"""
+    main = [x for x in samples if not is_sealed(x["d"])]
+    days = before_holdout(test_days)
+    # 有盤中資料的日子（加權指數 60 分 K 有、而且大部分股票有 60 分 K）：用有盤中樣本的第一天當起點
+    d60 = sorted(set(x["d"] for x in main))
+    log("")
+    log("==== 滾動驗證（walk-forward）：挑參數 %d 天（最後 %d 天驗證）、每 %d 天重挑、空 %d 天；封存期 %s 以後不用 ====" % (WF_TRAIN, OPT_VALID_DAYS, WF_STEP, WF_EMBARGO, HOLDOUT_FROM))
+    log("WF 資料：日K回測日 %s ~ %s（%d 天）；有 13:00 盤中樣本的日子 %s ~ %s；股票日缺 60 分 K %d／%d（缺的用日K近似、另列）" % (
+        days[0], days[-1], len(days), d60[0] if d60 else "-", d60[-1] if d60 else "-", cov.get("miss", 0), cov.get("days", 0)))
+    res = dict(holdout_from=str(HOLDOUT_FROM), params=dict(train=WF_TRAIN, valid=OPT_VALID_DAYS, step=WF_STEP, embargo=WF_EMBARGO, min_train=WF_MIN_TRAIN))
+    for tag, smp, dd in (("盤中", main, [d for d in days if d60 and d >= d60[0]]), ("日K近似", px_samples, [d for d in days if not d60 or d < d60[0]])):
+        if len(dd) <= WF_MIN_TRAIN + WF_EMBARGO:
+            log("WF %s：日子只有 %d 天，不夠滾動驗證" % (tag, len(dd)))
+            continue
+        folds, trades = walk_forward(smp, dd)
+        sure = [t for t in trades if t["sure"]]
+        oos0, oos1 = (min(t["d"] for t in trades), max(t["d"] for t in trades)) if trades else (None, None)
+        o_from = datetime.date.fromisoformat(folds[0]["start"]) if folds else None
+        o_to = datetime.date.fromisoformat(folds[-1]["end"]) if folds else None
+        o_next = alld[alld.index(o_to) + 1] if o_to in alld and alld.index(o_to) + 1 < len(alld) else o_to
+        er = etf_period(etf, o_from, o_next) if o_from else None
+        R = dict(oos=[str(o_from), str(o_to)], folds=len(folds), etf_hold=er,
+                 sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(cap_per_day(sure), etf, alld), all=wf_stats(trades, etf, alld),
+                 by_state={st: wf_stats([t for t in sure if t["state"] == st], etf, alld) for st in ("多頭", "震盪")},
+                 by_half={}, stability=wf_stability(folds), fold_policy=[dict(start=f["start"], **{st: (_pkey(f["policy"][st]) if f["policy"][st]["on"] else "不出手") for st in ("多頭", "震盪")}) for f in folds])
+        for t in sure:
+            R["by_half"].setdefault("%dH%d" % (t["d"].year, 1 if t["d"].month <= 6 else 2), []).append(t)
+        R["by_half"] = {k: wf_stats(v, etf, alld) for k, v in sorted(R["by_half"].items())}
+        log("")
+        log("WF【%s】樣本外 %s ~ %s，%d 段%s" % (tag, o_from, o_to, len(folds), "（⚠ 用日K近似 13:00，會偷看收盤和收盤後的大盤狀態，只列參考）" if tag != "盤中" else "（A 組規則：13:00 盤中選股）"))
+        log("WF " + _wf_line("主數字 確定買得到（收盤沒鎖漲停）", R["sure"], er))
+        log("WF " + _wf_line("  每天最多 %d 檔（分數高先買）" % WF_MAXN, R["sure_cap"]))
+        log("WF " + _wf_line("  參考 假設鎖漲停也買得到", R["all"]))
+        for st, S in R["by_state"].items():
+            log("WF " + _wf_line("  確定買得到・%s" % st, S))
+        for h_, S in R["by_half"].items():
+            log("WF " + _wf_line("  確定買得到・%s" % h_, S, etf_period(etf, datetime.date.fromisoformat(S["first"]), datetime.date.fromisoformat(S["last"])) if S.get("n") else None))
+        for st, z in R["stability"].items():
+            log("WF 參數穩定度 %s：%d 段換了 %d 次、不出手 %d 段｜%s" % (st, z["folds"], z["changes"], z["off"], "、".join("%s×%d" % kv for kv in z["sets"][:6])))
+        res[tag] = R
+    print("WFJSON " + json.dumps(res, ensure_ascii=False, default=str), flush=True)
+    try:
+        with open(os.path.join(HERE, "wf_result.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(res, samples=[dict(x, d=str(x["d"])) for x in main], px_samples=[dict(x, d=str(x["d"])) for x in px_samples]), f, ensure_ascii=False, default=str)
+    except Exception as ex:
+        log("⚠ wf_result.json 寫入失敗：%s" % ex)
+    return res
+
+def holdout_report(samples, hold_samples, test_days, hold_days, alld, etf):
+    """封存期驗收（SUS_UNSEAL=1 才會跑）：只用封存線以前的樣本、照每週優化同一套挑法挑一次參數
+    （現行參數用書上的預設，不沿用含封存期挑出來的 strategy.json），凍結後套在封存期，單獨列成績。"""
+    pre = [x for x in samples if not is_sealed(x["d"])]
+    days = before_holdout(test_days)
+    cut = days[-OPT_VALID_DAYS]
+    combos = opt_combos()
+    log("")
+    log("==== HOLDOUT 封存期驗收（%s ~ %s，%d 天；參數只用 %s ~ %s 挑）====" % (hold_days[0] if hold_days else "-", hold_days[-1] if hold_days else "-", len(hold_days), days[0], days[-1]))
+    res = dict(period=[str(hold_days[0]), str(hold_days[-1])] if hold_days else None, policy={})
+    trades = []
+    for st in ("多頭", "震盪"):
+        rows = [x for x in pre if x["state"] == st]
+        chosen, a, b, why, cands = opt_select([x for x in rows if x["d"] < cut], [x for x in rows if x["d"] >= cut], combos, dict(DEFAULT_POLICY), OPT_MIN_VWIN, OPT_SWITCH)
+        res["policy"][st] = chosen
+        log("HOLDOUT %s 參數：%s（%s）" % (st, _pkey(chosen) if chosen["on"] else "不出手", why))
+        if chosen["on"]:
+            for x in hold_samples:
+                if x["state"] == st and x["sc"] >= chosen["min_score"] and x["streak"] <= chosen["max_streak"] and (x["nh"] or not chosen["need_high"]) and chosen["tp"] in x["r"]:
+                    trades.append(dict(d=x["d"], state=st, r=x["r"][chosen["tp"]], sure=bool(x.get("sure")), sc=x["sc"]))
+    nxt = alld[alld.index(hold_days[-1]) + 1] if hold_days and hold_days[-1] in alld[:-1] else None
+    er = etf_period(etf, hold_days[0], nxt or hold_days[-1]) if hold_days else None
+    sure = [t for t in trades if t["sure"]]
+    res.update(etf_hold=er, sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(cap_per_day(sure), etf, alld), all=wf_stats(trades, etf, alld))
+    log("HOLDOUT " + _wf_line("主數字 確定買得到", res["sure"], er))
+    log("HOLDOUT " + _wf_line("  每天最多 %d 檔" % WF_MAXN, res["sure_cap"]))
+    log("HOLDOUT " + _wf_line("  參考 假設鎖漲停也買得到", res["all"]))
+    print("HOLDOUTJSON " + json.dumps(res, ensure_ascii=False, default=str), flush=True)
+    return res
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
-    log("== 回測最近 %d 個交易日 ==" % days)
+    WF = os.environ.get("SUS_WF") == "1"        # 滾動驗證模式：拉長資料、日K近似的樣本另外收集
+    RNG = os.environ.get("SUS_RANGE") or "2y"     # 日K回溯範圍（60 分 K Yahoo 只給約 730 天，不受這個影響）
+    UNSEAL = unsealed()
+    log("== 回測封存期（%s）以前最近 %d 個交易日%s ==" % (HOLDOUT_FROM, days, "；驗收模式：封存期另外單獨列出" if UNSEAL else ""))
     snap, sdate = fetch_snapshot()
     # 股票池：現在掛牌的普通股全部納入（不再用「今天的成交量」篩，避免只留下今天還活躍的）；每天夠不夠活潑由當天成交量判斷
     codes = [c for c in snap if is_stock(c)]
-    tw, _ = _yahoo("%5ETWII", "2y", "1d")
+    tw, _ = _yahoo("%5ETWII", RNG, "1d")
     # 倖存者偏差：回測第一天有掛牌、今天已不在清單上的（下市、停止交易）也要納入
     gone = {}; quiet = {}; surv_ok = False
     try:
-        d0_ = tw[-(days + 1)]["d"] if len(tw) > days else tw[0]["d"]
+        tw_pre = [b for b in tw if not is_sealed(b["d"])]
+        d0_ = tw_pre[-(days + 2)]["d"] if len(tw_pre) > days + 1 else tw_pre[0]["d"]
         first = listed_on(d0_)
         # 今天行情只列出今天有成交的；用最近交易日的完整掛牌清單分開「今天沒成交」和「已下市或停止交易」
         last = {}
@@ -3742,7 +3976,7 @@ def run_backtest(days=60, workers=4, outdir=None):
         hint = s["mkt"] if s else (gone.get(code) or quiet.get(code) or ("TW",))[0]
         for mk in (["TWO", "TW"] if hint == "TWO" else ["TW", "TWO"]):
             try:
-                bars, _ = _yahoo("%s.%s" % (code, mk), "2y", "1d")
+                bars, _ = _yahoo("%s.%s" % (code, mk), RNG, "1d")
                 if len(bars) < 80: continue
                 try:
                     mb, _ = _yahoo("%s.%s" % (code, mk), "max", "1mo")
@@ -3768,7 +4002,10 @@ def run_backtest(days=60, workers=4, outdir=None):
     log("取得 %d 檔歷史（有 60 分 K 的 %d 檔）" % (len(data), sum(1 for v in decs.values() if v)))
     log("尾盤 A 組：用 %d:00 以前的盤中資料選股；收盤鎖漲停的分兩種算：假設買得到（挑參數用）、當作買不到（保守對照）" % DEC_HOUR)
     # Yahoo 已查不到的下市股：改用交易所月資料（沒有盤中 60 分 K）。一檔一檔慢慢抓，避免被交易所擋
+    gone_t0 = time.time(); gone_budget = float(os.environ.get("SUS_GONE_BUDGET") or 0)
     for code in sorted(c for c in gone if c not in data and d0_):
+        if gone_budget and time.time() - gone_t0 > gone_budget:
+            gone_src.setdefault(code, "失敗：超過抓取時間上限（滾動驗證模式）"); continue
         for k_ in range(3):
             try:
                 bars = exchange_history(code, gone[code][0], d0_ - datetime.timedelta(days=430), datetime.date.today())
@@ -3795,13 +4032,25 @@ def run_backtest(days=60, workers=4, outdir=None):
     # 交易日：以台積電日期為準
     ref = data.get("2330", (None, [b for b in tw]))[1]
     alld = [b["d"] for b in ref]
-    test_days = alld[-(days + 1):-1]   # 最後一天沒有「隔天」可驗證
+    # 封存期（holdout.py）：主統計和挑參數只用封存線以前的日子；封存線前最後一天也不用（它的隔天在封存期裡）
+    pre_all = [d for d in alld if not is_sealed(d)]
+    test_days = pre_all[-(days + 1):-1]
+    hold_days = [d for d in alld[:-1] if is_sealed(d)] if UNSEAL else []   # 驗收模式才打開；最後一天沒有「隔天」可驗證
+    loop_days = test_days + hold_days
+    hold_samples = []; px_samples = []
     idx = {c: {b["d"]: i for i, b in enumerate(v[1])} for c, v in data.items()}
     stats = {}
     rows = []
     states = {}; cands = {}
     # 處置股歷史（和實盤 evaluate 用同樣的加分規則）
-    drecs = sorted(set(disposal_history(test_days[0] - datetime.timedelta(days=45), alld[-1])))
+    if (alld[-1] - test_days[0]).days <= 500:
+        drecs = sorted(set(disposal_history(test_days[0] - datetime.timedelta(days=45), alld[-1])))
+    else:   # 很長的期間分段抓（交易所一次查詢可能有筆數上限）
+        drecs = []; a_ = test_days[0] - datetime.timedelta(days=45)
+        while a_ <= alld[-1]:
+            b_ = min(a_ + datetime.timedelta(days=180), alld[-1])
+            drecs += disposal_history(a_, b_); a_ = b_ + datetime.timedelta(days=1); time.sleep(3)
+        drecs = sorted(set(drecs))
     dby = {}
     for code, st_, en_ in drecs:
         if st_ and en_ and st_ <= en_: dby.setdefault(code, []).append((st_, en_))
@@ -3838,13 +4087,14 @@ def run_backtest(days=60, workers=4, outdir=None):
             return sell_next(bk, entry, tp)[0], stuck
         return None, stuck
     WCODES = ("2330", "2454", "2317", "2382")
-    for d in test_days:
+    for d in loop_days:
+        hd = d in hold_days   # 封存期的日子：只收集 A 組樣本給驗收報告，不進任何主統計
         # 當天全市場：收盤後（day，給收盤後清單 / 隔天開盤買 B 組用）與 13:00 盤中（dday13，給尾盤 A 組用）
         day = []; dday13 = []; dproxy = []
         lu = ld = dlu = dld = 0
         for c, (name, bars, mb) in data.items():
             i = idx[c].get(d)
-            if c in gone and i is not None and i >= 61 and i + 1 == len(bars):
+            if c in gone and not hd and i is not None and i >= 61 and i + 1 == len(bars):
                 b_, pb_ = bars[i], bars[i - 1]
                 if b_["v"] >= 300000 and b_["c"] >= 5 and b_["c"] >= pb_["c"] * 1.05:
                     goneA["last"].append("%s %s%s 漲 %.1f%%" % (d, c, name, (b_["c"] / pb_["c"] - 1) * 100))
@@ -3863,6 +4113,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                 continue
             if not db:
                 dec_cov["miss"] += 1
+                if WF and not hd:   # 滾動驗證：沒有盤中資料的日子用日K近似 13:00（偷看收盤），只收進另外的 px 樣本
+                    dproxy.append((c, name, bars, mb, i, pct, dict(b)))
                 continue
             db = dict(db, o=b["o"])   # 開盤價用日K（60 分 K 的第一根有時不是開盤成交價）
             if is_limit_up(pb["c"], db): dlu += 1
@@ -3881,7 +4133,8 @@ def run_backtest(days=60, workers=4, outdir=None):
         else:
             state13 = state; dec_cov["tx_miss"] += 1
         M = {"state": state}
-        states[d] = state
+        if not hd:
+            states[d] = state
         dday = disp_on(d)
         topv = set(x[0] for x in sorted(day, key=lambda x: -x[6])[:60])
         # 族群強度
@@ -3891,16 +4144,27 @@ def run_backtest(days=60, workers=4, outdir=None):
             if not g: continue
             t_ = ist.setdefault(g, [0, 0, 0.0])
             t_[0] += 1; t_[1] += x[5] >= 5; t_[2] += x[5]
-        if DUMP:
+        if DUMP and not hd:
             group_dump(d, day, INDM, state)
         month1 = d.replace(day=1)
         # ---- 尾盤 A 組：13:00 盤中選股（初選同實盤尾盤版：漲 5% 以上或處置股、量 300 張以上、股價 5 元以上），13:25 漲停價掛買
         M13 = {"state": state13}
-        for (c, name, bars, mb, i, dp, db) in dproxy:
+        for (c, name, bars, mb, i, dp, db) in ([] if hd else dproxy):
             if db["v"] < 300000 or db["c"] < 5 or not (dp >= 5 or c in dday): continue
             ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
-            e = evaluate(c, name, indicators(bars[:i] + [db], ath), dday, M13, d)
-            if e["verdict"] != "買進候選": continue
+            Ip = indicators(bars[:i] + [db], ath)
+            e = evaluate(c, name, Ip, dday, M13, d)
+            if WF and not hd and not e["excl"] and not Ip["left_mountain"] and Ip["limit_up"] and close_fill(bars[i - 1]["c"], bars[i], "opt")[0]:
+                rets = {}
+                for tp_k in OPT_TPS:
+                    sp_, _ = sell_from(bars, i + 1, bars[i]["c"], tp_k)
+                    if sp_ is not None:
+                        rets[tp_k] = (sp_ / bars[i]["c"] - 1 - trade_cost(pos_amount(state13))) * 100
+                if rets:
+                    px_samples.append(dict(d=d, state=state13, sc=e["score"], streak=Ip["lu_streak"], nh=bool(Ip["new_high_250"]),
+                                           ld1=bool(is_limit_down(bars[i]["c"], bars[i + 1])), r=rets, sure=bool(close_fill(bars[i - 1]["c"], bars[i], "cons")[0]),
+                                           px=True, gone=c in gone))
+            if c not in gone or e["verdict"] != "買進候選": continue
             goneA["pn"] += 1
             c0 = bars[i]["c"]
             if close_fill(bars[i - 1]["c"], bars[i], "opt")[0]:
@@ -3916,6 +4180,17 @@ def run_backtest(days=60, workers=4, outdir=None):
             I = indicators(bars[:i] + [db], ath)
             e = evaluate(c, name, I, dday, M13, d)
             c0, pc, nb = bars[i]["c"], bars[i - 1]["c"], bars[i + 1]
+            if hd:   # 封存期：只收集驗收用的樣本（和每週優化樣本同一個定義），不進主統計
+                if close_fill(pc, bars[i], "opt")[0] and not e["excl"] and not I["left_mountain"] and I["limit_up"]:
+                    rets = {}
+                    for tp_k in OPT_TPS:
+                        sp_, _ = sell_from(bars, i + 1, c0, tp_k)
+                        if sp_ is not None:
+                            rets[tp_k] = (sp_ / c0 - 1 - trade_cost(pos_amount(state13))) * 100
+                    if rets:
+                        hold_samples.append(dict(d=d, state=state13, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]),
+                                                 ld1=bool(is_limit_down(c0, nb)), r=rets, sure=bool(close_fill(pc, bars[i], "cons")[0])))
+                continue
             # sure＝確定買得到（收盤沒鎖漲停，以收盤價成交）；got＝假設鎖漲停也買得到（只排除一字漲停）
             sure, q = close_fill(pc, bars[i], "cons")
             got, _ = close_fill(pc, bars[i], "opt")
@@ -3958,6 +4233,8 @@ def run_backtest(days=60, workers=4, outdir=None):
                 if sure:
                     g_["ns"] += 1; g_["ws"] += rc > 0; g_["rs"] += rc
         # ---- 收盤後清單（收盤後才選，用收盤資料沒有偷看）：隔天表現統計、B 組隔天開盤買、波段研究
+        if hd:
+            continue
         for (c, name, bars, mb, i, pct, val, vol) in day:
             if vol < 300000 or not (pct >= 5 or c in topv): continue
             ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
@@ -4025,6 +4302,22 @@ def run_backtest(days=60, workers=4, outdir=None):
             optimize_strategy(opt_samples, test_days, write_ok, short_rows=short_rows)
         except Exception:
             log("⚠ 自動優化失敗：%s" % traceback.format_exc()[-400:])
+    etf_adj = None
+    if WF or UNSEAL:
+        try:
+            etf_adj = fetch_0050_adj(RNG if WF else "2y")
+        except Exception as ex_:
+            log("⚠ 0050 還原收盤抓不到：%s" % str(ex_)[:80])
+    if WF:
+        try:
+            run_walkforward_report(opt_samples, px_samples, test_days, alld, etf_adj, dec_cov)
+        except Exception:
+            log("⚠ 滾動驗證失敗：%s" % traceback.format_exc()[-600:])
+    if UNSEAL:
+        try:
+            holdout_report(opt_samples, hold_samples, test_days, hold_days, alld, etf_adj)
+        except Exception:
+            log("⚠ 封存期驗收報告失敗：%s" % traceback.format_exc()[-600:])
     log("")
     log("回測期間 %s ~ %s（%d 天），隔天＝下一個交易日" % (test_days[0], test_days[-1], len(test_days)))
     log("分類 | 檔次 | 隔天收紅 | 隔天盤中曾漲6% | 隔天收漲6%以上 | 隔天漲停 | 隔天跌停 | 隔天平均 | 5天平均")
@@ -4102,7 +4395,7 @@ def run_backtest(days=60, workers=4, outdir=None):
         log("  %s %s %s %d分 → 隔天收 %+.1f%%、盤中最高 %+.1f%%、5天 %+.1f%%%s（大盤%s）" % (r[0], r[1], r[2], r[3], r[4], r[5], r[6], " 漲停" if r[7] else "", r[8]))
     last = [r for r in rows if r[0] == test_days[-1]]
     log("")
-    log("%s 選出 → %s 驗證：" % (test_days[-1], alld[-1]))
+    log("%s 選出 → %s 驗證：" % (test_days[-1], alld[alld.index(test_days[-1]) + 1]))
     for r in last:
         log("  %s %s %d分 → 隔天收 %+.1f%%、盤中最高 %+.1f%%%s" % (r[1], r[2], r[3], r[4], r[5], " 漲停" if r[7] else ""))
     if not last:

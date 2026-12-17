@@ -1,0 +1,43 @@
+name: 滾動驗證
+# 研究用（手動執行）：拉長到約 5 年日K，照每週優化同一套挑法，每 5 個交易日只用之前的資料挑參數、
+# 用在接下來沒看過的日子上計分。有 13:00 盤中資料（Yahoo 60 分 K，約 730 天）的部分照 A 組規則；
+# 更早的用日K近似，另外列、不混進主統計。封存期（holdout.py 的 HOLDOUT_FROM 以後）預設不打開。
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "封存線以前回測幾個交易日"
+        default: "1100"
+      range:
+        description: "日K回溯範圍（Yahoo range）"
+        default: "5y"
+      unseal:
+        description: "驗收：打開封存期單獨列出（1=打開；只在驗收時用）"
+        default: "0"
+permissions:
+  contents: read
+jobs:
+  walkforward:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: 滾動驗證
+        env:
+          TZ: Asia/Taipei
+          SUS_WF: "1"
+          SUS_RANGE: ${{ github.event.inputs.range }}
+          SUS_UNSEAL: ${{ github.event.inputs.unseal }}
+          SUS_SHORT: "0"
+          SUS_GONE_BUDGET: "1800"
+        run: python sus_model.py --backtest ${{ github.event.inputs.days }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wf_result
+          path: wf_result.json
+          if-no-files-found: ignore

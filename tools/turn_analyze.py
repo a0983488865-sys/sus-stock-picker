@@ -7,6 +7,12 @@ P = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.d
 D = json.load(open(P, encoding="utf-8"))
 
 days = sorted(d for d in D.get("idx", {}) if D["idx"][d])
+# 封存驗證期（holdout.py）：研究只准用封存線以前的資料；驗收時才用 SUS_UNSEAL=1 打開
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from holdout import HOLDOUT_FROM, unsealed
+if not unsealed():
+    days = [d for d in days if d < str(HOLDOUT_FROM)]
+    print("（封存期 %s 以後的資料不用；驗收才用 SUS_UNSEAL=1 打開）" % HOLDOUT_FROM)
 C = [D["idx"][d] for d in days]
 TV = [(D["turnover"].get(d) or 0) / 1e8 for d in days]          # 億
 N = len(days)

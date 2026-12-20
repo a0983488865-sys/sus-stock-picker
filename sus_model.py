@@ -1018,6 +1018,22 @@ def load_bt():
 
 BT_CAVEAT = "回測僅含現存股票，勝率可能高估"
 
+def s_bt_text(bt):
+    """S 做空試跑的回測成績（backtest_summary.json 的 short_s，和模擬單同一套規則與成本），沒有資料就不寫數字"""
+    ss = (bt or {}).get("short_s") or {}
+    by = ss.get("by") or {}
+    per = bt.get("period") or ["?", "?"]
+    parts = []
+    for st in ("空頭", "震盪", "多頭"):
+        g = by.get(st)
+        if g and g.get("n"):
+            parts.append("%s %d 筆（%d 天）勝率 %.0f%%（保守估計 %.0f%%）、平均每筆 %+.2f%%" % (st, g["n"], g.get("days", 0), g["w"], g.get("lb", 0), g["r"]))
+        else:
+            parts.append("%s 沒有樣本" % st)
+    if not by:
+        return "回測數字還沒更新（等下次每週回測）；"
+    return "回測 %s～%s（同一套規則、已扣成本、含下市股）：%s。空頭日很少、樣本集中在少數幾天，數字只供參考；" % (per[0], per[1], "；".join(parts))
+
 def bt_regime_note(st):
     bt = load_bt(); g = (bt.get("regime") or {}).get(st)
     if not g:
@@ -1580,7 +1596,9 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         c = e["I"]["c"]
         led["orders"].append(dict(d0=str(today), code=e["code"], name=e["name"], ref=c, lim=paper_limit(c), sc=e["score"], st="pending", mode="B"))
     # S 做空試跑（2026-12-16 起）：空頭時「收跌停但當天不是一字鎖死」的股票，收盤空、隔天回補。
-    # 回測 240 天空頭 1956 筆：勝率 72%、平均 +2.91%、軋空 6%——但收在跌停時委賣排隊，實際很可能空不到，先記錄看看。
+    # 回測成績見 backtest_summary.json 的 short_s（和這裡同一套規則與成本，網站說明自動帶入）。
+    # 2026-12-16 寫的「空頭 1956 筆、勝率 72%、平均 +2.91%」是舊窗口（2025-12-18~2026-12-15，含現在的封存期）、
+    # 沒扣滑價、沒排除處置股、不限每天 5 檔、股票池不含下市股的研究數字，已不適用。收在跌停時委賣排隊，實際很可能空不到。
     if state == "空頭":
         sh = [e for e in evals if e["I"].get("limit_down") and e["I"]["h"] > e["I"]["l"] and not e.get("disp") and e["I"]["date"] == today]
         sh.sort(key=lambda e: -e["I"]["c"] * e["I"]["v"])   # 成交值大的優先（券源較多）
@@ -1734,8 +1752,8 @@ def paper_html(led):
         P.append("<p class='small'>C 還沒有結算（每輪要 20 個交易日）。</p>")
     SS = led.get("summaryS") or {}
     P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本（手續費、證交稅、借券費 %.2f%%）和每邊 %.1f%% 滑價，合計約 %.2f%%。"
-             "回測 240 天的空頭日：勝率 72%%、平均每筆 +2.9%%、隔天軋空（漲停）6%%；但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>" % (
-        round(PAPER_TP * 100), SHORT_BORROW * 100, SLIP * 100, short_cost() * 100, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
+             "%s但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>" % (
+        round(PAPER_TP * 100), SHORT_BORROW * 100, SLIP * 100, short_cost() * 100, s_bt_text(load_bt()), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
     ST = led.get("summaryT") or {}
     P.append("<p><b>T 轉多預警試跑</b>（12/16 起）：「轉多預警」成立（融資比一年高點少 15%%＋指數站回月線）但模型還不是多頭時，照多頭的分數門檻和濾網挑收漲停股，收盤買、隔天照多頭停利賣，每天最多 %d 檔。用來驗證提早轉多對選股有沒有幫助。%s</p>" % (
         SAT_MAXN, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (ST["n"], ST["win"] * 100 / ST["n"], ST["avg"], ST["tot"])) if ST.get("n") else "還沒有結算的單（要等預警成立）。"))
@@ -3805,7 +3823,9 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
 COST_SHORT = 0.0067   # 融券放空來回：手續費 0.1425%×2 + 證交稅 0.3% + 借券費約 0.08%
 COST_DT = 0.0044      # 現股當沖先賣後買：手續費 0.1425%×2 + 當沖證交稅 0.15%
 
-def research_short(data, test_days, states, tw):
+S_PAPER_KEY = "S 模擬單口徑：收跌停沒一字鎖死、排除處置股、每天成交值前 %d 檔｜扣融券成本＋滑價" % PAPER_S_MAX
+
+def research_short(data, test_days, states, tw, disp_on=None):
     """做空研究：各種放空訊號在多頭／震盪／空頭時的勝率與平均報酬（已扣成本）。
     假設都借得到券、空得到（實際上處置股、平盤下限制、券源不足會更差）；
     隔天一字漲停買不回來 → 順延到能買的那天開盤回補（軋空風險算進去）。
@@ -3818,8 +3838,9 @@ def research_short(data, test_days, states, tw):
             g = S[k]; g["n"] += 1; g["w"] += r > 0; g["r"] += r; g["sq"] += sq
         if st == "空頭" and d is not None:
             RW.append(dict(key=key, d=d, r=r))
-    def cover_from(bars, k, entry, tp=0.06):
-        lim = entry * (1 - tp); stuck = 0
+    SP = defaultdict(list)   # S 模擬單口徑：每天的 S1 候選 (成交值, 代號, 報酬)，迴圈後再照模擬單規則挑
+    def cover_from(bars, k, entry, tp=0.06, tick=False):
+        lim = round_up_tick(entry * (1 - tp)) if tick else entry * (1 - tp); stuck = 0
         while k < len(bars):
             bk, pk = bars[k], bars[k - 1]
             if is_limit_up(pk["c"], bk) and bk["h"] <= bk["l"]:
@@ -3849,6 +3870,11 @@ def research_short(data, test_days, states, tw):
             if weak: sigs.append("S2 跌5%以上且在月季線下")
             if falling: sigs.append("S3 跌不停（5天跌4天、累跌10%）")
             if lu: sigs.append("S4 收漲停（反向放空）")
+            if ld and b["h"] > b["l"]:
+                # 和 S 模擬單同一套：回補價照模擬單取整到升降單位；成本用 short_cost()（融券成本＋兩邊滑價）
+                cpp = cover_from(bars, i + 1, b["c"], PAPER_TP, tick=True)
+                if cpp is not None:
+                    SP[d].append((b["c"] * b["v"], c, (1 - cpp / b["c"] - short_cost()) * 100, is_limit_up(b["c"], nb)))
             for sg in sigs:
                 cp = cover_from(bars, i + 1, b["c"])
                 if cp is not None:
@@ -3876,6 +3902,27 @@ def research_short(data, test_days, states, tw):
                 parts.append("%s %d筆 勝率%.0f%% 平均%+.2f%%%s" % (st, g["n"], g["w"] * 100 / g["n"], g["r"] / g["n"], (" 軋空%.0f%%" % (g["sq"] * 100 / g["n"])) if g["sq"] else ""))
                 out.setdefault(key, {})[st] = dict(n=g["n"], w=round(g["w"] * 100 / g["n"], 1), r=round(g["r"] / g["n"], 2), sq=round(g["sq"] * 100 / g["n"], 1))
         log("SHORT %s｜%s" % (key, "｜".join(parts)))
+    # S 模擬單口徑：當天（收盤後已知的）處置股排除、成交值大的優先、每天最多 PAPER_S_MAX 檔；
+    # 樣本集中在少數幾天，另列天數。Wilson 下界和每週優化同一個（約 95% 單邊）
+    G = {}
+    for d in sorted(SP):
+        st = states.get(d)
+        dp = disp_on(d) if disp_on else {}
+        pk = sorted((x for x in SP[d] if x[1] not in dp), key=lambda x: -x[0])[:PAPER_S_MAX]
+        for k_ in (st, "全部"):
+            g = G.setdefault(k_, dict(n=0, w=0, r=0.0, sq=0, days=set()))
+            for _, _, r, sq in pk:
+                g["n"] += 1; g["w"] += r > 0; g["r"] += r; g["sq"] += sq
+            if pk: g["days"].add(d)
+    sp = {}
+    for st in ("空頭", "震盪", "多頭", "全部"):
+        g = G.get(st)
+        if g and g["n"]:
+            w_ = g["w"] * 100 / g["n"]
+            sp[st] = dict(n=g["n"], days=len(g["days"]), w=round(w_, 1), lb=wilson_lb(w_, g["n"]), r=round(g["r"] / g["n"], 2), sq=round(g["sq"] * 100 / g["n"], 1))
+    out[S_PAPER_KEY] = sp
+    log("SHORT %s｜%s" % (S_PAPER_KEY, "｜".join("%s %d筆（%d天） 勝率%.0f%%（Wilson下界%.0f%%） 平均%+.2f%% 軋空%.0f%%" % (
+        st, v["n"], v["days"], v["w"], v["lb"], v["r"], v["sq"]) for st, v in sp.items()) or "沒有樣本"))
     print("SHORTJSON " + json.dumps(out, ensure_ascii=False), flush=True)
     return out, RW
 
@@ -4489,10 +4536,10 @@ def run_backtest(days=60, workers=4, outdir=None):
         research_extra(data, alld, test_days)
     if os.environ.get("SUS_SWING") == "1":
         research_swing(data, alld, test_days, states, cands)
-    short_rows = None
+    short_rows = None; short_out = {}
     if os.environ.get("SUS_SHORT", "1") == "1" or os.environ.get("SUS_OPT") == "1":
         try:
-            short_rows = research_short(data, test_days, states, tw)[1]
+            short_out, short_rows = research_short(data, test_days, states, tw, disp_on)
         except Exception as ex:
             log("⚠ 做空研究失敗：%s" % traceback.format_exc()[-300:])
     write_ok = os.environ.get("SUS_OPT_WRITE") == "1"
@@ -4592,7 +4639,9 @@ def run_backtest(days=60, workers=4, outdir=None):
                 locked=locked, disp_records=len(drecs), disp_samples=dispn, state_days=dict(sc_), old_rules=OLD_RULES,
                 regime={k_: dict(n=g_["n"], w=round(g_["w"] * 100 / g_["n"], 1), r=round(g_["r"] / g_["n"], 2), ld=round(g_["ld"] * 100 / g_["n"], 1),
                                  ns=g_.get("ns", 0), ws=round(pct_(g_.get("ws", 0), g_.get("ns", 0)), 1), rs=round(g_.get("rs", 0) / max(g_.get("ns", 0), 1), 2))
-                        for k_, g_ in regime.items() if g_["n"]})
+                        for k_, g_ in regime.items() if g_["n"]},
+                # S 做空試跑的回測（和模擬單同一套規則與成本），網站說明從這裡帶入
+                short_s=dict(rule=S_PAPER_KEY, cost=round(short_cost() * 100, 2), by=short_out.get(S_PAPER_KEY) or {}))
     print("BTJSON " + json.dumps(summ, ensure_ascii=False), flush=True)
     if write_ok:
         with open(os.path.join(HERE, "backtest_summary.json"), "w", encoding="utf-8") as f:

@@ -162,24 +162,18 @@ led = m.update_paper([], D(2026, 12, 17), "空頭")
 o = next(o for o in led["orders"] if o["mode"] == "S")
 check("隔天一字漲停軋空 → 順延到再隔天開盤 100 回補（虧損）", o["st"] == "closed" and o["buy"] == 100 and o["ret"] < 0)
 
-# 12) 每週自動優化（挑參數標準 v2）：只看確定買得到、扣成本後平均的按日分群下界；鎖漲停（買不到）的再好也不影響；policy 讀得到機制檔
-tdays = [D(2025, 9, 1) + datetime.timedelta(days=k) for k in range(200)]   # 全部在封存線以前
-def _v2_samples(locked_r=6.0, b_shift=0.0):
-    out = []
-    for k, d_ in enumerate(tdays):
-        # A：50 分、確定買得到、扣成本後平均 −0.5%
-        ra = 0.5 if k % 2 else -1.5
-        out.append(dict(d=d_, state="多頭", sc=50, streak=1, nh=False, ld1=False, sure=True, r={0.04: ra, 0.06: ra, 0.08: ra}))
-        # B：60 分、確定買得到：停利 4% 勝率最高（87.5%）但平均最低；停利 8% 勝率 75%、平均 +2.25%（最好）
-        out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=True,
-                        r={0.04: (1.0 if k % 8 else -2.0) + b_shift, 0.06: (1.5 if k % 5 else -2.5) + b_shift, 0.08: (4.0 if k % 4 else -3.0) + b_shift}))
-        # C、D：收盤鎖漲停（假設買得到，實際多半買不到）
-        out.append(dict(d=d_, state="多頭", sc=70, streak=1, nh=True, ld1=False, sure=False, r={tp_: locked_r for tp_ in m.OPT_TPS}))
-        out.append(dict(d=d_, state="多頭", sc=40, streak=2, nh=False, ld1=False, sure=False, r={tp_: 3.0 for tp_ in m.OPT_TPS}))
-        out.append(dict(d=d_, state="震盪", sc=70, streak=1, nh=True, ld1=True, sure=bool(k % 2), r={0.04: -2.0, 0.06: -2.0, 0.08: -2.0}))
-    return out
-samp = _v2_samples()
-_load_strategy0 = m.load_strategy   # 真的讀 STRAT_PATH（新的暫存檔，寫入前是空的）
+# 12) 每週自動優化：挑出勝率最高、驗證也過關的參數；沒有一組過關就不出手；policy 讀得到機制檔
+import random
+random.seed(1)
+tdays = [D(2026, 1, 1) + datetime.timedelta(days=k) for k in range(200)]
+samp = []
+for d_ in tdays:
+    for _ in range(3):
+        sc_ = random.choice([40, 50, 60, 70]); stk = random.choice([1, 2, 3])
+        good = sc_ >= 60 and stk == 1          # 只有高分、第一根漲停的會賺
+        r_ = 5.0 if (good or random.random() < 0.3) else -3.0
+        samp.append(dict(d=d_, state="多頭", sc=sc_, streak=stk, nh=False, ld1=False, r={0.04: r_, 0.06: r_, 0.08: r_}))
+    samp.append(dict(d=d_, state="震盪", sc=70, streak=1, nh=True, ld1=True, r={0.04: -2.0, 0.06: -2.0, 0.08: -2.0}))
 m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
 _paused = m.OPT_WRITE_PAUSED
 with contextlib.redirect_stdout(io.StringIO()):
@@ -192,21 +186,11 @@ m.OPT_WRITE_PAUSED = None   # 下面測寫入流程本身
 with contextlib.redirect_stdout(io.StringIO()):
     out = m.optimize_strategy(samp, tdays, write=True)
 m.OPT_WRITE_PAUSED = _paused
-pb = out["policy"]["多頭"]; sb = out["stats"]["多頭"]
-check("v2：多頭挑平均最好的（60 分以上、停利 8%），不是勝率最高的停利 4%", pb["on"] and pb["min_score"] == 55 and pb["tp"] == 0.08)
-check("v2：主數字只算確定買得到的（200 筆、平均 +2.25%、下界 > 0）", sb["sure"]["n"] == 200 and abs(sb["sure"]["avg"] - 2.25) < 1e-9 and sb["sure"]["lb"] > 0 and out["crit"] == "v2")
-check("v2：格子 9 組（分數 45／55／65 × 停利 4／6／8%）", len(m.opt_combos()) == 9 and all(P["max_streak"] == 3 and not P["need_high"] for P in m.opt_combos()))
-check("震盪確定買得到的全部虧損 → 不出手", out["policy"]["震盪"]["on"] is False and "不出手" in out["stats"]["震盪"]["why"])
-with contextlib.redirect_stdout(io.StringIO()):
-    out_b = m.optimize_strategy(_v2_samples(locked_r=-10.0), tdays)
-check("v2：鎖漲停（買不到）的樣本從 +6% 改成 −10%，挑到的參數和主數字完全一樣", out_b["policy"] == out["policy"] and out_b["stats"]["多頭"]["sure"] == sb["sure"])
-with contextlib.redirect_stdout(io.StringIO()):
-    out_c = m.optimize_strategy(_v2_samples(b_shift=-2.6), tdays)
-check("v2：確定買得到的平均扣成本後不顯著大於 0 → 不出手（寧可少做）", out_c["policy"]["多頭"]["on"] is False)
-m.STRAT = _load_strategy0()
-check("policy() 讀到機制檔；空頭一律不買", m.policy("多頭")["min_score"] == 55 and m.policy("多頭")["tp"] == 0.08 and not m.policy("震盪")["on"] and not m.policy("空頭")["on"])
-html_ = m.strategy_html({"state": "多頭"})
-check("本週機制卡片（v2）：主數字是確定買得到的平均和下界，假設買得到只當參考", "保守下界" in html_ and "確定買得到 200 筆" in html_ and "參考：假設收盤鎖漲停也買得到" in html_)
+pb = out["policy"]["多頭"]
+check("多頭挑到高分、只允許第一根漲停", pb["on"] and pb["min_score"] >= 55 and pb["max_streak"] == 1)
+check("震盪全部虧損 → 不出手", out["policy"]["震盪"]["on"] is False)
+m.STRAT = m.load_strategy()
+check("policy() 讀到機制檔；空頭一律不買", m.policy("多頭")["max_streak"] == 1 and not m.policy("震盪")["on"] and not m.policy("空頭")["on"])
 hist = [bar(D(2026, 7, 1) + datetime.timedelta(days=k), 100, 101, 99, 100.0 + k * 0.2) for k in range(80)]
 hist.append(bar(hist[-1]["d"] + datetime.timedelta(days=1), 117, 127.5, 116, 127.5, 5000000))
 I = m.indicators(hist, None)
@@ -216,53 +200,7 @@ m.STRAT = {}
 e_ = m.evaluate("9999", "測試", I, {}, {"state": "震盪"}, I["date"])
 check("沒有機制檔時維持舊規則（74 分漲停股在震盪進減量名單）", e_["score"] >= 45 and bool(m.mark_reduce([e_], {"state": "震盪"})))
 
-# 12b) opt_select v2 的規則：樣本門檻、明顯更好才換、現行參數當基準、平手才看假設買得到、下界 > 0 才出手
-check("t 分位數：自由度 19 → 1.729、很大 → 1.645", abs(m.t_q(19) - 1.729) < 0.002 and abs(m.t_q(100000) - 1.645) < 0.001 and m.t_q(0) == float("inf"))
-_cd = [D(2025, 10, 1) + datetime.timedelta(days=k) for k in range(10)]
-_cs = m.clus_stats([dict(d=d, v=(1.0 if k % 2 else -1.0)) for k, d in enumerate(_cd) for _ in range(3)], lambda x: x["v"])
-_iid = 1.0 * (30 / 29) ** 0.5 / 30 ** 0.5
-check("按日分群：同一天 3 筆一起漲跌 → 標準誤比當成 30 筆獨立的大（約 √3 倍）", _cs["n"] == 30 and _cs["days"] == 10 and _cs["se"] > 1.6 * _iid)
-_noise = [2.0, -1.0, 1.0, -2.0, 0.5, -0.5, 1.5, -1.5]
-_od = [D(2025, 10, 1) + datetime.timedelta(days=k) for k in range(100)]
-def _rows(n=100, shift=0.0, locked=False, days=None):
-    out = []
-    for k in range(n):
-        z = _noise[k % 8]
-        d_ = (days or _od)[k % len(days or _od)]
-        out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=True,
-                        r={0.06: 0.5 + z + shift, 0.08: 0.7 + z + shift, 0.04: 0.9 + z + shift}))
-        if locked:   # 50 分、鎖漲停：只在 45 分門檻裡，讓「假設買得到」的下界變差
-            out.append(dict(d=d_, state="多頭", sc=50, streak=1, nh=False, ld1=False, sure=False, r={tp_: -9.0 for tp_ in m.OPT_TPS}))
-    return out
-_C = m.opt_combos(); _DF = dict(m.DEFAULT_POLICY)
-c1, s1, a1, w1, k1 = m.opt_select(_rows(), [], _C, _DF)
-check("v2：新組合（停利 4%）下界比預設高 0.4 個百分點（≥0.3）→ 換", c1["on"] and c1["tp"] == 0.04 and c1["min_score"] == 45 and "明顯更好" in w1)
-c2, s2, a2, w2, k2 = m.opt_select(_rows(), [], _C, dict(_DF, tp=0.08))
-check("v2：現行參數（停利 8%）比預設好 0.2，新組合只比現行好 0.2（<0.3）→ 維持現行（穩定）", c2["on"] and c2["tp"] == 0.08 and "現行" in w2)
-c3, s3, a3, w3, k3 = m.opt_select(_rows(locked=True), [], _C, _DF)
-check("v2：45 分和 55 分的確定買得到成績平手 → 才看假設買得到（45 分多了虧損的鎖漲停單）→ 選 55 分", c3["tp"] == 0.04 and c3["min_score"] == 55)
-check("v2：沒有平手要分時，選比較接近書上預設的（45 分）", c1["min_score"] == 45)
-c4, s4, a4, w4, k4 = m.opt_select(_rows(shift=-1.0), [], _C, _DF)
-check("v2：最好的一組下界 ≤ 0 → 不出手", not c4["on"] and "不出手" in w4)
-c5, s5, a5, w5, k5 = m.opt_select(_rows(n=25), [], _C, _DF)
-check("v2：確定買得到只有 25 筆（<30）→ 樣本不足、不出手", not c5["on"] and "樣本不足" in w5 and not k5)
-c6, s6, a6, w6, k6 = m.opt_select(_rows(n=40, days=_od[:10]), [], _C, _DF)
-check("v2：40 筆但只分布在 10 天（<20）→ 樣本不足、不出手", not c6["on"] and "樣本不足" in w6)
-c7, s7, a7, w7, k7 = m.opt_select(_rows()[:60], _rows()[60:], _C, _DF)
-check("v2：挑選期＋驗證期合併算（分開傳結果一樣）", c7 == c1 and s7 == s1)
-def _rows_tie():
-    out = []
-    for k in range(100):
-        z = _noise[k % 8]; d_ = _od[k]
-        out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=True, r={0.06: 0.5 + z, 0.08: 0.82 + z, 0.04: 0.78 + z}))
-        out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=False, r={0.04: 5.0, 0.06: -5.0, 0.08: -5.0}))
-    return out
-c8, s8, a8, w8, k8 = m.opt_select(_rows_tie(), [], _C, _DF)
-check("v2：停利 8% 比預設高 0.32（≥0.3）就要換；停利 4% 只高 0.28、假設買得到比較好也不能搶走（平手只在明顯更好的組合之間比）",
-      c8["on"] and c8["tp"] == 0.08 and c8["min_score"] == 45 and "明顯更好" in w8)
-check("t 分位數：自由度小時查表（1 → 6.314、雙邊 95% 自由度 2 → 4.303、30 → 1.697），31 以上用近似", m.t_q(1) == 6.314 and m.t_q(2, 1.96) == 4.303 and m.t_q(30) == 1.697 and abs(m.t_q(31) - 1.696) < 0.002)
-
-# 13) 舊標準 v1 的遞迴自我修正（v2 不用，只留給 v1 對照）：連續高估 → 門檻變嚴；算準 → 放寬回預設；上下限
+# 13) 遞迴自我修正：連續高估 → 門檻變嚴；算準 → 放寬回預設；上下限
 hi = [dict(expected=75, n=10, win=55)] * 3
 m1 = m.meta_adjust({}, hi)
 check("預期高估 20 個百分點 → 驗證門檻 55→60、換參數 2→3", m1["min_vwin"] == 60 and m1["switch"] == 3)
@@ -344,7 +282,8 @@ check("data/strategy.json 的參數沒動（多頭 55／震盪 35／+4%、更新
 _pre = D(2026, 6, 1)
 _fs = [dict(d=_pre + datetime.timedelta(days=k), state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=bool(k % 2), r={tp_: 1.0 for tp_ in m.OPT_TPS}) for k in range(20)]
 _fdays = sorted(set(x["d"] for x in _fs))
-_old = dict(updated=str(_pre), holdout_from=str(m.HOLDOUT_FROM), crit="v2", policy={"多頭": dict(_P55)}, stats={"多頭": {"sure": dict(n=50, win=60.0, avg=0.8, lb=0.1)}}, forward=list(fw0))
+_old = dict(updated=str(_pre), holdout_from=str(m.HOLDOUT_FROM), policy={"多頭": dict(_P55)}, stats={"多頭": {"valid": dict(n=9, win=60.0, avg=0.8)}}, forward=list(fw0))
+_ls0 = m.load_strategy
 m.load_strategy = lambda: _old
 with contextlib.redirect_stdout(io.StringIO()):
     of1 = m.optimize_strategy(_fs, _fdays)
@@ -355,12 +294,12 @@ with contextlib.redirect_stdout(io.StringIO()):
 _today = str(m.tw_now().date())
 _rec = [f for f in of2["forward"] if f["date"] == _today and f["state"] == "多頭"]
 check("每週優化同一天跑兩次：檢討紀錄同日同盤勢只有一筆，舊的重複也清掉", len(_rec) == 1 and len([f for f in of2["forward"] if f["date"] == "2026-12-16"]) == 2)
-check("檢討紀錄記確定買得到的真實成績（之後 10 筆確定買得到、平均 +1%）", _rec[0]["n_sure"] == 10 and abs(_rec[0]["avg_sure"] - 1.0) < 1e-9 and _rec[0]["exp_avg"] == 0.8)
+check("檢討紀錄照舊記上次預期勝率和之後的真實成績（之後 19 筆）", _rec[0]["expected"] == 60.0 and _rec[0]["n"] == 19)
 m.load_strategy = lambda: dict(_old, updated=_today)
 with contextlib.redirect_stdout(io.StringIO()):
     of3 = m.optimize_strategy(_fs, _fdays)
 check("上次更新就是今天（同一天重跑）→ 不另記一筆 0 筆的檢討", not any(f["date"] == _today for f in of3["forward"]))
-m.load_strategy = lambda: {}
+m.load_strategy = _ls0
 
 # 15) 保守估計：勝率一樣時樣本多的排前面；小樣本 100% 不會贏過大樣本 80%
 check("同勝率樣本多的保守估計較高", m.wilson_lb(79, 2156) > m.wilson_lb(79, 1184))
@@ -556,21 +495,19 @@ m.STRAT = {}
 check("模擬單區顯示真實下單紀錄", "真實下單紀錄" in m.paper_html(led) and "real_fills.json" in m.paper_html(led))
 check("沒有紀錄檔時是空的", m.load_real_fills(rf_path + ".none") == {})
 
-# 12c) 每週自動優化 v2：確定買得到的單集中在少數幾天（40 筆只在 10 天）→ 樣本不足、不出手；舊格式（v1）的機制檔網站照舊顯示
+# 12) 每週自動優化：挑參數用「假設買得到」的樣本，另算「確定買得到」的保守對照
 m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
 m.load_strategy = lambda: {}
 days = [D(2026, 1, 1) + datetime.timedelta(days=k) for k in range(100)]
 smp = [dict(d=days[k % 100], state="多頭", sc=70, streak=1, nh=True, ld1=False, sure=(k % 10 == 0),
             r={tp_: (3.0 if k % 4 else -2.0) for tp_ in m.OPT_TPS}) for k in range(400)]
-with contextlib.redirect_stdout(io.StringIO()):
-    out = m.optimize_strategy(smp, days)
+out = m.optimize_strategy(smp, days)
 su = out["stats"]["多頭"]["sure"]
-check("v2：確定買得到 40 筆但只在 10 天 → 樣本不足、不出手", not out["policy"]["多頭"]["on"] and su["n"] == 40 and su["days"] == 10 and "樣本不足" in out["stats"]["多頭"]["why"])
-check("v2：假設買得到的樣本再多（400 筆）也只當參考", out["stats"]["多頭"]["assume"]["n"] == 400)
-m.STRAT = dict(updated="2026-12-16", period=["2025-12-18", "2026-12-15"], valid_from="2026-10-20", policy={"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04)},
-               stats={"多頭": dict(train=dict(n=1486, win=76.9, avg=2.19), valid=dict(n=9, win=77.8, avg=3.0), sure=dict(n=42, win=66.7, avg=0.75), why="舊標準")})
+check("自動優化用全部樣本挑參數、多頭出手", out["policy"]["多頭"]["on"] and out["stats"]["多頭"]["train"]["n"] > 100)
+check("保守對照只算 sure 的樣本（40 筆）", su is not None and su["n"] == 40)
+m.STRAT = out
 html_ = m.strategy_html({"state": "多頭"})
-check("舊格式（v1）的機制檔：網站卡片照舊顯示兩種回測數字", "假設收盤鎖漲停也買得到" in html_ and "全期只算確定買得到的 42 筆" in html_)
+check("本週機制卡片同時顯示兩種回測數字", "假設收盤鎖漲停也買得到" in html_ and "全期只算確定買得到的 40 筆" in html_)
 m.STRAT = {}
 # 13) 成本：手續費每筆最低 20 元、證交稅、每邊滑價；部位小時成本變高
 check("12,000 元部位來回成本約 0.83%", abs(m.trade_cost(12000) - (40 / 12000 + 0.003 + 0.002)) < 1e-12)
@@ -720,57 +657,40 @@ m.load_strategy = lambda: {}
 pre_days = [HF - datetime.timedelta(days=200 - k) for k in range(200)]
 hold_ = [HF + datetime.timedelta(days=k) for k in range(60)]
 base_ = [dict(d=pre_days[k % 200], state="多頭", sc=50, streak=1, nh=False, ld1=False, sure=(k % 5 == 0),
-              r={0.04: (2.0 if k % 4 else -2.0), 0.06: (2.0 if k % 4 else -2.0), 0.08: (2.2 if k % 4 else -1.8)}) for k in range(600)]
+              r={tp_: (2.0 if k % 4 else -2.0) for tp_ in m.OPT_TPS}) for k in range(600)]
 leak_ = [dict(d=hold_[k % 60], state="多頭", sc=70, streak=1, nh=True, ld1=False, sure=True,
               r={tp_: (9.0 if tp_ == 0.08 else -5.0) for tp_ in m.OPT_TPS}) for k in range(600)]
-with contextlib.redirect_stdout(io.StringIO()):
-    o1 = m.optimize_strategy(base_, pre_days)
-    o2 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
+o1 = m.optimize_strategy(base_, pre_days)
+o2 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
 check("每週優化：加了封存期的樣本，挑到的參數和成績完全一樣", o1["policy"] == o2["policy"] and o1["stats"] == o2["stats"] and o1["monthly"] == o2["monthly"])
 check("每週優化：期間和驗證期都在封存線以前，並記下封存線", o2["period"][1] < str(HF) and o2["valid_from"] < str(HF) and o2["holdout_from"] == str(HF))
-check("v2：停利 8% 只比預設好 0.2 個百分點（<0.3）→ 用預設參數出手", o1["policy"]["多頭"]["on"] and o1["policy"]["多頭"]["tp"] == 0.06 and "預設" in o1["stats"]["多頭"]["why"])
 m.load_strategy = lambda: dict(updated=str(HF + datetime.timedelta(days=5)), policy={"多頭": dict(on=True, min_score=45, max_streak=3, need_high=False, tp=0.06)}, forward=[])
-with contextlib.redirect_stdout(io.StringIO()):
-    o3 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
+o3 = m.optimize_strategy(base_ + leak_, pre_days + hold_)
 check("上次更新已在封存期 → 不做「之後真實」檢討（不偷看封存期）", o3["forward"] == [])
-_oldP = dict(on=True, min_score=45, max_streak=3, need_high=False, tp=0.08)
+_oldP = dict(on=True, min_score=35, max_streak=1, need_high=False, tp=0.04)
 m.load_strategy = lambda: dict(updated="2026-12-16", policy={"多頭": dict(_oldP)}, meta=dict(min_vwin=70, switch=6.0), forward=[])
-with contextlib.redirect_stdout(io.StringIO()):
-    o4 = m.optimize_strategy(base_, pre_days)
-check("上次機制沒用同一條封存線挑 → 不沿用它的參數（現行參數用預設），門檻用 v2 的固定值", o4["policy"] == o1["policy"] and o4["meta"]["crit"] == "v2")
-m.load_strategy = lambda: dict({k: v for k, v in o1.items() if k != "crit"}, policy={"多頭": dict(_oldP)})
-with contextlib.redirect_stdout(io.StringIO()):
-    o4b = m.optimize_strategy(base_, pre_days)
-check("上次機制是舊標準 v1 挑的（同一條封存線）→ 也不沿用它的參數", o4b["policy"] == o1["policy"])
-m.load_strategy = lambda: dict(o1, policy={"多頭": dict(_oldP)})
-with contextlib.redirect_stdout(io.StringIO()):
-    o5 = m.optimize_strategy(base_, pre_days)
-check("上次機制是同一條封存線、v2 挑的 → 現行參數（停利 8%）比預設好、新組合沒有明顯更好 → 維持現行", o5["policy"]["多頭"]["tp"] == 0.08 and o5["policy"]["多頭"]["on"] and "現行" in o5["stats"]["多頭"]["why"])
-# 滾動驗證：每一段只用之前的資料挑參數；改掉未來的樣本，不影響之前每一段挑到的參數（新舊標準都一樣）
+o4 = m.optimize_strategy(base_, pre_days)
+check("上次機制沒用同一條封存線挑 → 不沿用它的參數（從預設重挑）和門檻", o4["policy"] == o1["policy"] and o4["meta"]["min_vwin"] == m.OPT_MIN_VWIN)
+m.load_strategy = lambda: dict(o1, policy={"多頭": dict(o1["policy"]["多頭"], min_score=35)})
+o5 = m.optimize_strategy(base_, pre_days)
+check("上次機制是同一條封存線挑的 → 照舊規則沿用現行參數（仍過關就不換）", o5["policy"]["多頭"]["min_score"] == 35 and o5["stats"]["多頭"]["passed"] > 0)
+# 滾動驗證：每一段只用之前的資料挑參數；改掉未來的樣本，不影響之前每一段挑到的參數
 wd = [HF - datetime.timedelta(days=400 - k) for k in range(400)]
-def _ws(seed, locked=0.0):
+def _ws(seed):
     out = []
     for k, d in enumerate(wd):
         for j in range(4):
             good = (k * 7 + j * 3 + seed * (k > 300)) % 5 != 0
-            out.append(dict(d=d, state="多頭" if k % 3 else "震盪", sc=40 + (j * 10), streak=1 + j % 3, nh=bool(j % 2), ld1=False, sure=(j % 2 == 1),
-                            r={0.04: (1.5 if good else -2.5) + (locked if j % 2 == 0 else 0.0), 0.06: (2.0 if good and j % 2 else -3.0) + (locked if j % 2 == 0 else 0.0),
-                               0.08: (3.0 if good and k < 200 else -4.0) + (locked if j % 2 == 0 else 0.0)}))
+            out.append(dict(d=d, state="多頭" if k % 3 else "震盪", sc=40 + (j * 10), streak=1 + j % 3, nh=bool(j % 2), ld1=False, sure=(j == 0),
+                            r={0.04: (1.5 if good else -2.5), 0.06: (2.0 if good and j % 2 else -3.0), 0.08: (3.0 if good and k < 200 else -4.0)}))
     return out
 fA, tA = m.walk_forward(_ws(0), wd)
 fB, tB = m.walk_forward(_ws(1), wd)
 first_change = 300
 eq_prefix = [a["policy"] == b["policy"] for a, b in zip(fA, fB) if a["start"] <= str(wd[first_change])]
-check("滾動驗證（v2）：第 %d 天以後的資料不同，之前每一段的參數完全一樣（%d 段）" % (first_change, len(eq_prefix)), eq_prefix and all(eq_prefix))
-fA1, tA1 = m.walk_forward(_ws(0), wd, crit="v1")
-fB1, tB1 = m.walk_forward(_ws(1), wd, crit="v1")
-eq_prefix1 = [a["policy"] == b["policy"] for a, b in zip(fA1, fB1) if a["start"] <= str(wd[first_change])]
-check("滾動驗證（v1 對照）：第 %d 天以後的資料不同，之前每一段的參數完全一樣" % first_change, eq_prefix1 and all(eq_prefix1))
+check("滾動驗證：第 %d 天以後的資料不同，之前每一段的參數完全一樣（%d 段）" % (first_change, len(eq_prefix)), eq_prefix and all(eq_prefix))
 check("滾動驗證：每段挑參數的最後一天都早於該段第一天（空 1 天）", all(f["train"][1] < f["start"] and wd.index(datetime.date.fromisoformat(f["start"])) - wd.index(datetime.date.fromisoformat(f["train"][1])) == 1 + m.WF_EMBARGO for f in fA))
 check("滾動驗證：樣本外的單都落在自己那一段、而且在第一段開始之後", tA and all(t["d"] >= datetime.date.fromisoformat(fA[0]["start"]) for t in tA))
-check("滾動驗證（v2）：每段只用 9 組格子裡的參數、出手時下界 > 0", all((not f["policy"][st]["on"]) or (f["policy"][st]["sure_lb"] > 0 and f["policy"][st]["min_score"] in (45, 55, 65)) for f in fA for st in ("多頭", "震盪")))
-fL, tL = m.walk_forward(_ws(0, locked=-20.0), wd)
-check("滾動驗證（v2）：鎖漲停（買不到）的樣本報酬改掉，每段挑到的參數完全一樣", [f["policy"] for f in fL] == [f["policy"] for f in fA])
 try:
     m.walk_forward(_ws(0), wd + [HF]); _raised = False
 except RuntimeError:
@@ -779,22 +699,7 @@ check("滾動驗證：日期含封存期就停下來", _raised)
 S_ = m.wf_stats([dict(d=wd[0], r=2.0), dict(d=wd[0], r=-1.0), dict(d=wd[1], r=1.0)])
 check("滾動驗證成績：平均、Wilson 下界、同日平分複利", S_["n"] == 3 and abs(S_["avg"] - 0.67) < 0.01 and S_["lb"] == m.wilson_lb(200 / 3, 3) and abs(S_["cum"] - round(((1.005) * 1.01 - 1) * 100, 1)) < 1e-9)
 check("每天最多 3 檔：同一天分數高的先買", [t["sc"] for t in m.cap_per_day([dict(d=wd[0], sc=s_, r=0) for s_ in (50, 90, 70, 60)])] == [90, 70, 60])
-_cap = [dict(d=wd[0], sc=s_, r=1.0, sure=su_) for s_, su_ in ((90, False), (80, False), (70, True), (60, True))] + [dict(d=wd[1], sc=50, r=1.0, sure=True)]
-check("每天最多掛 3 檔：先照分數取前 3 檔、再看哪些買得到（第 4 名就算收盤沒鎖也不算）", [(t["d"], t["sc"]) for t in m.sure_after_cap(_cap)] == [(wd[0], 70), (wd[1], 50)])
 check("同期 0050：前一個收盤買、到期末收盤（還原）", m.etf_period({wd[0]: 100.0, wd[1]: 101.0, wd[2]: 110.0}, wd[1], wd[2]) == 10.0)
-_etf = {d: 100.0 * (1.001 ** k) for k, d in enumerate(wd)}
-_win = m.wf_stats([dict(d=wd[k], r=1.1 + (0.05 if k % 2 else -0.05)) for k in range(30)], _etf, wd)
-_los = m.wf_stats([dict(d=wd[k], r=-0.9 + (0.05 if k % 2 else -0.05)) for k in range(30)], _etf, wd)
-_mix = m.wf_stats([dict(d=wd[k], r=(3.0 if k % 2 else -2.8)) for k in range(30)], _etf, wd)
-check("和同晚 0050 的差距：每筆 − 同晚 0050（每晚 +0.1%）", abs(_win["etf_same_nights"] - 0.1) < 1e-6 and abs(_win["gap"] - 1.0) < 0.01)
-check("差距的顯著性：穩定贏 → 顯著贏；穩定輸 → 顯著輸；忽大忽小 → 不顯著", _win["gap_sig"] == "顯著贏 0050" and _los["gap_sig"] == "顯著輸 0050" and _mix["gap_sig"] == "差距不顯著")
-_few = m.wf_stats([dict(d=wd[k], r=1.1 + 0.01 * k) for k in range(4)], _etf, wd)
-check("差距的顯著性：不到 5 天不判斷", _few["gap_sig"].startswith("天數太少"))
-_lb5 = m.wf_stats([dict(d=wd[k], r=(1.0 if k % 2 else -1.0)) for k in range(5)])   # −1, 1, −1, 1, −1：平均 −0.2、標準誤 √(4.8×5/4)/5＝0.490
-check("樣本外平均的下界用 t 分位數（5 天 → 自由度 4 → 2.132；常態 1.645 會是 −1.01）", _lb5["avg_lb"] == -1.24)
-_n3 = m.wf_nights([dict(d=wd[0], r=3.0), dict(d=wd[2], r=-1.0)], {wd[0]: 100.0, wd[1]: 101.0, wd[2]: 102.01, wd[3]: 103.0301}, wd[:4], wd[0], wd[2])
-check("累積：沒出手放現金／沒出手抱 0050／每晚抱 0050", _n3["nights"] == 3 and _n3["trade_nights"] == 2 and abs(_n3["cash"] - round((1.03 * 0.99 - 1) * 100, 1)) < 1e-9
-      and abs(_n3["mix"] - round((1.03 * 1.01 * 0.99 - 1) * 100, 1)) < 1e-9 and abs(_n3["etf"] - round((1.01 ** 3 - 1) * 100, 1)) < 1e-9)
 for _t in ("tools/turn_analyze.py", "tools/core_analyze.py"):
     _src = open(os.path.join(HERE, "..", _t), encoding="utf-8").read()
     check("研究程式 %s 只用封存線以前的資料" % _t, "from holdout import" in _src and "HOLDOUT_FROM" in _src)

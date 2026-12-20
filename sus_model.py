@@ -2264,29 +2264,18 @@ def strategy_html(M):
     if not STRAT:
         P.append("<p>還沒有自動優化的結果，先用固定規則：分數 45 分以上、今天收漲停、連續漲停不超過 3 根、隔天 +6%% 停利；多頭正常做、震盪減量、空頭不買。</p></div>")
         return "".join(P)
-    v2 = STRAT.get("crit") == "v2"
-    if v2:
-        P.append("<p class='small'>每週六用 %s ~ %s 的資料（封存線以前）回測 %d 組參數，只看「確定買得到」（收盤沒鎖漲停、以收盤價成交）的單、扣掉成本，"
-                 "多頭、震盪各算平均報酬的保守下界（按日分群）：至少 %d 筆、%d 天才算數，新組合下界要比預設／現行參數高 %.1f 個百分點才換，"
-                 "下界 &gt; 0 才出手，不然這種盤不出手。空頭照書上規則不買進。最近一次更新：%s。</p>" % (
-                     h(STRAT["period"][0]), h(STRAT["period"][1]), len(opt_combos()), OPT2_MIN_N, OPT2_MIN_DAYS, OPT2_SWITCH, h(STRAT.get("updated", ""))))
-    else:
-        P.append("<p class='small'>每週六用最近 %s ~ %s 的資料回測多組參數，多頭、震盪各挑勝率最高、而且在最近一段時間（%s 起）驗證也過關的一組；"
-                 "新參數要明顯比現行好才換，避免只是碰巧。空頭照書上規則不買進。最近一次更新：%s。</p>" % (
-                     h(STRAT["period"][0]), h(STRAT["period"][1]), h(STRAT.get("valid_from", "")), h(STRAT.get("updated", ""))))
+    P.append("<p class='small'>每週六用最近 %s ~ %s 的資料回測多組參數，多頭、震盪各挑勝率最高、而且在最近一段時間（%s 起）驗證也過關的一組；"
+             "新參數要明顯比現行好才換，避免只是碰巧。空頭照書上規則不買進。最近一次更新：%s。</p>" % (
+                 h(STRAT["period"][0]), h(STRAT["period"][1]), h(STRAT.get("valid_from", "")), h(STRAT.get("updated", ""))))
     for st in ("多頭", "震盪"):
         if pause_active(st):
             P.append("<p class='ex'><b>⚠ 緊急煞車：大盤%s暫停出手</b>（%s 起，%s），暫停滿 %d 個交易日（或每週優化換了這種盤的參數）自動恢復。</p>" % (st, h(str(PAUSE[st].get("since"))), h(PAUSE[st].get("why", "")), BRAKE_COOL))
     meta = STRAT.get("meta") or {}
     if meta.get("note"):
-        P.append(("<p class='small'>%s。</p>" % h(meta["note"])) if meta.get("crit") == "v2" else
-                 ("<p class='small'>自我檢討：%s（目前驗證勝率門檻 %s%%）。</p>" % (h(meta["note"]), h(str(meta.get("min_vwin"))))))
+        P.append("<p class='small'>自我檢討：%s（目前驗證勝率門檻 %s%%）。</p>" % (h(meta["note"]), h(str(meta.get("min_vwin")))))
     fw = [f for f in forward_dedupe(STRAT.get("forward")) if f.get("n")][-6:]
     if fw:
-        P.append("<p class='small'>上幾次機制的「預期 vs 之後真實」：%s</p>" % h("；".join(
-            ("%s %s 預期確定買得到平均 %s → 真實 %d 筆 %s" % (f["date"][5:], f["state"], _fmt_lb(f.get("exp_avg")), f.get("n_sure") or 0,
-                                                       _fmt_lb(f.get("avg_sure")) if f.get("n_sure") else "-")) if f.get("exp_avg") is not None else
-            ("%s %s 預期 %s%% → 真實 %d 筆 %.0f%%" % (f["date"][5:], f["state"], f.get("expected"), f["n"], f["win"])) for f in fw)))
+        P.append("<p class='small'>上幾次機制的「預期 vs 之後真實」：%s</p>" % h("；".join("%s %s 預期 %s%% → 真實 %d 筆 %.0f%%" % (f["date"][5:], f["state"], f.get("expected"), f["n"], f["win"]) for f in fw)))
     for st in ("多頭", "震盪", "空頭"):
         pol = policy(st); S_ = (STRAT.get("stats") or {}).get(st) or {}
         tr, va = S_.get("train") or {}, S_.get("valid") or {}
@@ -2294,15 +2283,7 @@ def strategy_html(M):
                round(pol["tp"] * 100), "（減量）" if st == "震盪" else "")) if pol["on"] else "不出手"
         f = lambda x: ("%d 筆、勝率 <b>%.0f%%</b>、平均 %+.2f%%" % (x["n"], x["win"], x["avg"])) if x.get("n") else "—"
         su = S_.get("sure")
-        if st == "空頭":
-            stats = bear_html(f)
-        elif S_.get("crit") == "v2":
-            g2 = lambda x: ("%d 筆（%d 天）、扣成本平均 <b>%+.2f%%</b>、保守下界 %s" % (x["n"], x.get("days") or 0, x["avg"], _fmt_lb(x.get("lb")))) if x and x.get("n") else "0 筆"
-            rc = S_.get("recent") or {}
-            stats = "確定買得到 %s<br>最近 %d 天確定買得到 %s<br>參考：假設收盤鎖漲停也買得到 %s" % (
-                g2(su), OPT_VALID_DAYS, ("%d 筆、平均 %+.2f%%" % (rc["n"], rc["avg"])) if rc.get("n") else "0 筆", f(S_.get("assume") or {}))
-        else:
-            stats = "回測 %s（假設收盤鎖漲停也買得到）<br>最近驗證 %s<br>全期只算確定買得到的 %s" % (f(tr), f(va), f(su) if su and su.get("n") else ("0 筆" if su else "—"))
+        stats = ("回測 %s（假設收盤鎖漲停也買得到）<br>最近驗證 %s<br>全期只算確定買得到的 %s" % (f(tr), f(va), f(su) if su and su.get("n") else ("0 筆" if su else "—"))) if st != "空頭" else bear_html(f)
         P.append("<div style='margin:8px 0;padding:8px 10px;border-radius:8px;background:%s'><b class='state-%s'>%s</b>%s　%s<div class='small'>%s</div><div class='small'>%s</div></div>" % (
             "#fff8e1" if st == st_now else "#f6f7f9", st, st, "（今天）" if st == st_now else "", h(how), stats,
             h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else "")) + (
@@ -3110,13 +3091,9 @@ def notify_lines(M, picks, picks_r, ldate, now, late):
     out.append("賣法：明天掛 +%d%% 賣（買價×%.2f），開盤就超過就開盤賣；沒碰到就收盤前賣；跌停一定賣。" % (round(tp * 100), 1 + tp))
     S_ = (STRAT.get("stats") or {}).get(st) or {}
     su = S_.get("sure")
-    if S_.get("crit") == "v2" and su is not None:
-        out.append("依據：本週機制 %s 回測只算確定買得到的 %d 筆、扣成本平均 %+.2f%%、保守下界 %s（每週六自動調整）。鎖漲停時排隊多半買不到；有沒有成交請記到 data/real_fills.json。先小資金。" % (
-            st, su.get("n") or 0, su.get("avg") or 0.0, _fmt_lb(su.get("lb"))))
-    else:
-        out.append("依據：本週機制 %s 回測勝率 %s%%（假設收盤鎖漲停也買得到，每週六自動調整）%s。鎖漲停時排隊多半買不到；有沒有成交請記到 data/real_fills.json。先小資金。" % (
-            st, (S_.get("train") or {}).get("win", "約 71"),
-            ("；只算確定買得到的 %.0f%%（%d 筆）" % (su["win"], su["n"]) if su.get("n") else "；確定買得到的樣本 0 筆") if su is not None else ""))
+    out.append("依據：本週機制 %s 回測勝率 %s%%（假設收盤鎖漲停也買得到，每週六自動調整）%s。鎖漲停時排隊多半買不到；有沒有成交請記到 data/real_fills.json。先小資金。" % (
+        st, (S_.get("train") or {}).get("win", "約 71"),
+        ("；只算確定買得到的 %.0f%%（%d 筆）" % (su["win"], su["n"]) if su.get("n") else "；確定買得到的樣本 0 筆") if su is not None else ""))
     for l in out:
         log("NOTIFY " + l)
 
@@ -3435,41 +3412,18 @@ def research_swing(data, alld, test_days, states, cands):
             print("SW,動能輪動,%s,%s,%s,%.2f,%d,1" % (d0, cd, states.get(d0, "?"), (xo / px - 1 - COST) * 100, j1 - i), flush=True)
 
 OPT_TPS = (0.04, 0.06, 0.08)
-# 每週優化暫停寫入（2026-12-17 執行長決定）：舊挑法用勝率排序，會偏向停利最低、分數門檻最低的格子角落，
-# 而且「確定買得到」的優勢扣成本後還不顯著。data/strategy.json 維持 2026-12-16 的參數（多頭 55／震盪 35／+4%），
-# 每週優化照跑、只印出「如果寫入會挑什麼」（2026-12-17 起用新標準 v2）。要恢復寫入：把這行改成 None（並經過 CLAUDE.md 的三步檢查、執行長同意）。
-OPT_WRITE_PAUSED = "每週優化暫停寫入，等待執行長決定是否恢復（2026-12-17 起；參數維持 2026-12-16 的版本）"
-OPT_VALID_DAYS = 40      # 最近幾個交易日當驗證期（v1 挑參數時不看；v2 併進挑參數期間，只另列成績參考）
-
-# ---- 挑參數標準 v2（2026-12-17 起，每週優化、滾動驗證、封存期驗收共用 opt_select）
-# 1) 只用「確定買得到」的單（13:00 在漲停、收盤沒鎖漲停 → 13:25 漲停價掛買以收盤價成交），報酬已扣成本。
-#    收盤鎖漲停的單（約 97%）實際排隊多半買不到，報酬不能當真；而且那是另一群更強的股票，參數在那群好、不代表在買得到的這群好。
-# 2) 每組參數算「平均報酬的保守下界」＝平均 − t × 按日分群標準誤（同一天的單一起漲跌，加總當一群），t＝95% 單邊、自由度＝天數−1。
-#    不用勝率：停利越低勝率越高、但每筆賺得少，勝率排序會一直挑停利最低的角落。
-# 3) 至少 OPT2_MIN_N 筆、分布在 OPT2_MIN_DAYS 個交易日才算數；預設參數（格子裡樣本最多的一組）不夠 → 這種盤不出手（寧可少做）。
-# 4) 格子 72 組 → 9 組（分數門檻 45／55／65 × 停利 4／6／8%；連續漲停 ≤3、不必破新高固定成書上預設）：
-#    35 分低於書上門檻、是放寬方向，不搜尋；新高已在分數裡加分，再分開搜尋只是把樣本切碎。
-#    多頭一段 240 天約 40～70 筆確定買得到，9 組裡 3 種分數是包含關係、3 種停利是同一批單的不同賣法，實際獨立的比較約 3～4 個。
-# 5) 基準＝書上預設和現行參數裡下界較高的一組；別組的下界要高 OPT2_SWITCH 個百分點以上才換（明顯更好），否則選基準（較保守、較穩定）。
-# 6) 選定那組的下界 > 0（確定買得到、扣成本後平均報酬顯著為正）才出手。
-# 7) 「假設鎖漲停也買得到」的樣本不參與排序和門檻，只在下界差距 < OPT2_TIE 個百分點（平手）時當次要依據。
-# 8) 門檻固定、不做遞迴自我修正：每週確定買得到的單只有幾筆，用這麼少的事後結果調門檻，本身就是過度擬合的來源。
-OPT_CRIT = "v2"
-OPT2_GRID = dict(min_score=(45, 55, 65), max_streak=(3,), need_high=(False,), tp=OPT_TPS)
-OPT2_Z = 1.645           # 保守下界：約 95% 單邊（天數少時用 t 分布修正，見 t_q）
-OPT2_MIN_N = 30          # 確定買得到的單至少幾筆
-OPT2_MIN_DAYS = 20       # 而且分布在至少幾個不同的交易日（按日分群的標準誤，群太少不可靠）
-OPT2_SWITCH = 0.3        # 新組合的下界要比基準高幾個百分點才換（約等於同一批單換停利時、平均差距的一個標準誤）
-OPT2_TIE = 0.05          # 下界差距小於這個（百分點）算平手，才看「假設鎖漲停也買得到」的下界
-
-# ---- 舊標準 v1（2026-12-16 以前；只留給滾動驗證並列對照和空頭實驗室，不再用來挑上線參數）
 OPT_GRID = dict(min_score=(35, 45, 55, 65), max_streak=(1, 2, 3), need_high=(False, True), tp=OPT_TPS)
+# 每週優化暫停寫入（2026-12-17 執行長決定）：現行挑法用勝率排序，會偏向停利最低、分數門檻最低的格子角落，
+# 而且「確定買得到」的優勢扣成本後還不顯著。等新的挑參數標準定案前，data/strategy.json 維持 2026-12-16 的參數（多頭 55／震盪 35／+4%），
+# 每週優化照跑、只印出「如果寫入會挑什麼」。要恢復寫入：把這行改成 None（並經過 CLAUDE.md 的三步檢查）。
+OPT_WRITE_PAUSED = "每週優化暫停寫入，等待新的挑參數標準（2026-12-17 起；參數維持 2026-12-16 的版本）"
+OPT_VALID_DAYS = 40      # 最近幾個交易日當驗證期（挑參數時不看）
 OPT_MIN_N = 30           # 挑選期至少幾筆
 OPT_MIN_VN = 8           # 驗證期至少幾筆
 OPT_MIN_AVG = 0.8        # 平均每筆至少賺幾 %（已扣成本）
 OPT_MIN_VWIN = 55        # 驗證期勝率至少幾 %
 OPT_SWITCH = 2.0         # 新參數的挑選期勝率要比現行參數高幾個百分點才換（避免每週跳來跳去）
-# v1 的自我檢討：上面兩個門檻是「預設值」，每週依「預期勝率 vs 之後真實勝率」自動調整（v2 不用）
+# 自我檢討：上面兩個門檻是「預設值」，實際用的值存在 strategy.json 的 meta，每週依「預期勝率 vs 之後真實勝率」自動調整
 META_VWIN_RANGE = (OPT_MIN_VWIN, 70)
 META_SWITCH_RANGE = (OPT_SWITCH, 6.0)
 
@@ -3504,63 +3458,13 @@ def wilson_lb(win_pct, n, z=1.64):
     r = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
     return round((c - r) / d * 100, 1)
 
-def _psel(rows, P):
-    """符合參數 P 的樣本（分數、連續漲停、要不要新高；而且有這個停利的報酬）"""
-    return [x for x in rows if x["sc"] >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]) and P["tp"] in x["r"]]
-
 def _opt_stats(rows, P):
-    sel = _psel(rows, P)
+    sel = [x for x in rows if x["sc"] >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]) and P["tp"] in x["r"]]
     n = len(sel)
     if not n:
         return dict(n=0, win=0.0, avg=0.0, ld=0.0)
     rs = [x["r"][P["tp"]] for x in sel]
     return dict(n=n, win=round(sum(1 for r in rs if r > 0) * 100 / n, 1), avg=round(sum(rs) / n, 2), ld=round(sum(x["ld1"] for x in sel) * 100 / n, 1))
-
-# t 分布分位數表（自由度 1～30）：95% 單邊（z=1.645）和 97.5% 單邊＝雙邊 95%（z=1.96）；自由度小時近似公式偏小，查表
-_T_TAB = {1.645: (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796, 1.782, 1.771, 1.761, 1.753,
-                  1.746, 1.740, 1.734, 1.729, 1.725, 1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701, 1.699, 1.697),
-          1.96: (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
-                 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)}
-
-def t_q(df, z=OPT2_Z):
-    """常態分位數 z 換成自由度 df 的 t 分位數：df ≤ 30 查表（z＝1.645 或 1.96），其他用 Cornish-Fisher 近似（df=30 和查表差 <0.001，df 大 → z）。
-    按日分群時 df＝天數−1；天數少時標準誤本身也不準，用 t 會扣得比較多。"""
-    if not df or df < 1:
-        return float("inf")
-    tab = _T_TAB.get(round(z, 3))
-    if tab and df <= len(tab):
-        return tab[int(df) - 1]
-    return z + (z ** 3 + z) / (4.0 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96.0 * df * df)
-
-def clus_stats(rows, val, z=OPT2_Z):
-    """按日分群的平均報酬和保守下界。rows 每筆要有 d（日期）；val(x)＝報酬（%）。
-    回傳 dict(n 筆, days 天, win 勝率%, avg 平均%, se 標準誤, lb 下界)：同一天的單一起漲跌，所以每天的偏差加總當一群，
-    se＝√(Σ群² × g/(g−1)) ÷ n（CR1），lb＝avg − t_q(g−1) × se；不到 2 天算不出標準誤 → se、lb 為 None"""
-    vals = [(x["d"], val(x)) for x in rows]
-    n = len(vals)
-    if not n:
-        return dict(n=0, days=0, win=0.0, avg=0.0, se=None, lb=None)
-    avg = sum(v for _, v in vals) / n
-    byd = {}
-    for d, v in vals:
-        byd[d] = byd.get(d, 0.0) + (v - avg)
-    g = len(byd)
-    win = sum(1 for _, v in vals if v > 0) * 100.0 / n
-    out = dict(n=n, days=g, win=round(win, 1), avg=round(avg, 3), se=None, lb=None)
-    if g >= 2:
-        se = math.sqrt(sum(t * t for t in byd.values()) * g / (g - 1)) / n
-        out.update(se=round(se, 3), lb=round(avg - t_q(g - 1, z) * se, 3))
-    return out
-
-def opt2_eval(rows, P):
-    """v2 一組參數的成績：主數字＝確定買得到（sure）的扣成本報酬（按日分群下界）；參考＝全部樣本（假設鎖漲停也買得到）。
-    主數字多一個 ok：至少 OPT2_MIN_N 筆、OPT2_MIN_DAYS 天才算數"""
-    sel = _psel(rows, P)
-    tp = P["tp"]
-    S = clus_stats([x for x in sel if x.get("sure")], lambda x: x["r"][tp])
-    A = clus_stats(sel, lambda x: x["r"][tp])
-    S["ok"] = bool(S["n"] >= OPT2_MIN_N and S["days"] >= OPT2_MIN_DAYS and S["lb"] is not None)
-    return S, A
 
 SHORT_EXPECT_WIN = 72.0   # 240 天回測：空頭日、收跌停但沒鎖死的股票收盤空、隔天回補（假設空得到）
 
@@ -3624,73 +3528,8 @@ def bear_lab(samples, short_rows, cut, combos, vwin, old, now):
         fw = dict(date=now, name=pk["name"], expected=pk.get("expected"), n=r_["n"], win=r_["win"], avg=r_["avg"])
     return M, fw
 
-def _p4(P):
-    """參數的四個欄位（分數、連漲停、新高、停利），不含 on"""
-    return {k: P[k] for k in ("min_score", "max_streak", "need_high", "tp")}
-
-def _pdist(P):
-    """離書上預設多遠（平手時選比較接近預設的）"""
-    return (abs(P["min_score"] - DEFAULT_POLICY["min_score"]) / 10.0 + abs(P["max_streak"] - DEFAULT_POLICY["max_streak"])
-            + (P["need_high"] != DEFAULT_POLICY["need_high"]) + abs(P["tp"] - DEFAULT_POLICY["tp"]) * 50)
-
-def _fmt_lb(x):
-    return ("%+.2f%%" % x) if x is not None else "-"
-
-def opt_select(tr, va, combos, cur, *_):
-    """每週優化挑參數的核心 v2（每週優化、滾動驗證、封存期驗收共用，確保挑法一模一樣；規則見 OPT_CRIT 上面的說明）。
-    tr＋va＝挑選期＋驗證期樣本（都必須在封存線以前，合併成一段算）、cur＝現行參數（基準之一）。
-    回傳 (chosen, 主數字＝確定買得到的成績, 參考＝全部樣本的成績, 原因, 合格組合)；合格組合每筆 (參數, 確定買得到成績, 全部樣本成績)，依下界排序"""
-    rows = list(tr) + list(va)
-    memo = {}
-    def get(P):
-        k = _pol_key(dict(P, on=True))
-        if k not in memo:
-            memo[k] = opt2_eval(rows, P)
-        return memo[k]
-    cands = []
-    for P in combos:
-        s, a = get(P)
-        if s["ok"]:
-            cands.append((_p4(P), s, a))
-    cands.sort(key=lambda t: t[1]["lb"], reverse=True)
-    dflt, cur4 = _p4(DEFAULT_POLICY), _p4(dict(DEFAULT_POLICY, **(cur or {})))
-    base = None
-    for tag, P in (("預設", dflt), ("現行", cur4)):
-        s, a = get(P)
-        if s["ok"] and (base is None or s["lb"] > base[2]["lb"]):
-            base = (tag, P, s, a)
-    ds, da = get(dflt)
-    if base is None and not cands:
-        return (dict(cur4, on=False), ds, da, "樣本不足：預設參數確定買得到的單只有 %d 筆（%d 天），要 %d 筆、%d 天以上才判斷 → 這種盤不出手" % (
-            ds["n"], ds["days"], OPT2_MIN_N, OPT2_MIN_DAYS), cands)
-    # 挑戰者：基準以外、下界比基準高 OPT2_SWITCH 以上（明顯更好）的合格組合裡下界最高的；
-    # 下界差距 < OPT2_TIE 算平手 → 看「假設鎖漲停也買得到」的下界，再看誰比較接近書上預設（平手只在已經明顯更好的組合之間比）
-    bk = _pol_key(dict(base[1], on=True)) if base else None
-    others = [t for t in cands if _pol_key(dict(t[0], on=True)) != bk]
-    blb = base[2]["lb"] if base else 0.0
-    better = [t for t in others if t[1]["lb"] >= blb + OPT2_SWITCH]
-    ch = None
-    if better:
-        top = better[0][1]["lb"]
-        near = [t for t in better if t[1]["lb"] >= top - OPT2_TIE]
-        near.sort(key=lambda t: (-(t[2]["lb"] if t[2]["lb"] is not None else -1e9), _pdist(t[0])))
-        ch = near[0]
-    if ch:
-        P, s, a = ch
-        how = "新組合的下界比%s高 %.2f 個百分點（≥%.1f，明顯更好）" % ("%s參數" % base[0] if base else "門檻 0", ch[1]["lb"] - blb, OPT2_SWITCH)
-    elif base:
-        P, s, a = base[1], base[2], base[3]
-        how = "用%s參數（%s）" % (base[0], ("最好的新組合下界只高 %.2f 個百分點，沒有明顯更好" % (others[0][1]["lb"] - blb)) if others else "沒有其他合格組合")
-    else:
-        return (dict(cur4, on=False), ds, da, "樣本不足：預設和現行參數確定買得到的單都不夠（預設 %d 筆、%d 天），新組合也沒有明顯更好 → 這種盤不出手" % (
-            ds["n"], ds["days"]), cands)
-    txt = "確定買得到 %d 筆（%d 天）扣成本平均 %+.2f%%、保守下界 %s" % (s["n"], s["days"], s["avg"], _fmt_lb(s["lb"]))
-    if s["lb"] is not None and s["lb"] > 0:
-        return dict(P, on=True), s, a, "出手：%s；%s" % (txt, how), cands
-    return dict(P, on=False), s, a, "不出手：%s ≤ 0，扣成本後的優勢不顯著；%s" % (txt, how), cands
-
-def opt_select_v1(tr, va, combos, cur, vwin, switch):
-    """舊標準 v1（2026-12-16 以前的挑法；只留給滾動驗證並列對照）：挑選期勝率的 Wilson 下界排序、全部樣本（含鎖漲停假設買得到）。
+def opt_select(tr, va, combos, cur, vwin, switch):
+    """每週優化挑參數的核心（每週優化和滾動驗證共用，確保兩邊挑法一模一樣）。
     tr＝挑選期樣本、va＝驗證期樣本（都必須是封存期以前的）、cur＝現行參數。回傳 (chosen, 挑選期成績, 驗證期成績, 原因, 過關組合)"""
     def ok(P):
         a, b = _opt_stats(tr, P), _opt_stats(va, P)
@@ -3710,12 +3549,10 @@ def opt_select_v1(tr, va, combos, cur, vwin, switch):
         return dict(best[2], on=True), best[3], best[4], "挑選期勝率最高且最近驗證過關", cands
     return dict(cur, on=False), ca, cb, "沒有任何一組參數在挑選期和最近驗證都過關 → 這種盤不出手", cands
 
-def opt_combos(grid=None):
-    """參數格子的所有組合（預設＝v2 的 OPT2_GRID；v1 對照用 OPT_GRID）"""
+def opt_combos():
     import itertools
-    grid = grid or OPT2_GRID
-    keys = list(grid)
-    return [dict(zip(keys, v)) for v in itertools.product(*(grid[k] for k in keys))]
+    keys = list(OPT_GRID)
+    return [dict(zip(keys, v)) for v in itertools.product(*(OPT_GRID[k] for k in keys))]
 
 def forward_dedupe(fw, key=("date", "state")):
     """檢討紀錄清理：同一天、同一個 key（例如同一種盤）只留最後（最新）一筆，順序照舊（同一天重跑每週優化會重複記）"""
@@ -3733,10 +3570,11 @@ def forward_add(fw, rec, key=("date", "state")):
     return [f for f in (fw or []) if tuple(f.get(x) for x in key) != k] + [rec]
 
 def optimize_strategy(samples, test_days, write=False, short_rows=None):
-    """每週自動優化：多頭、震盪各挑一組參數（挑參數標準 v2，規則見 OPT_CRIT 上面的說明；opt_select 和滾動驗證共用）。
-    挑參數期間＝最近 len(test_days) 個交易日（挑選期＋驗證期合併）；只用確定買得到的單、扣成本後平均報酬的按日分群保守下界排序，
-    至少 OPT2_MIN_N 筆／OPT2_MIN_DAYS 天、明顯更好（OPT2_SWITCH）才換、下界 > 0 才出手；不然這種盤不出手。
-    封存期（holdout.HOLDOUT_FROM 以後）的樣本一律先丟掉，挑參數、檢討、空頭實驗室都只用封存線以前的資料。"""
+    """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
+    排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
+    門檻：挑選期 ≥OPT_MIN_N 筆、平均 ≥OPT_MIN_AVG%；驗證期（最近 OPT_VALID_DAYS 天）≥OPT_MIN_VN 筆、勝率 ≥OPT_MIN_VWIN%、平均 >0。
+    現行參數仍過關時，新參數挑選期勝率要高 OPT_SWITCH 個百分點以上才換。沒有任何一組過關 → 這種盤不出手。
+    封存期（holdout.HOLDOUT_FROM 以後）的樣本一律先丟掉，挑選期、驗證期、檢討、空頭實驗室都只用封存線以前的資料。"""
     nh0 = len(samples)
     samples = before_holdout(samples); test_days = before_holdout(test_days)
     short_rows = before_holdout(short_rows) if short_rows else short_rows
@@ -3747,14 +3585,14 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
         log("封存期（%s 以後）的 %d 筆樣本不用來挑參數" % (HOLDOUT_FROM, nh0 - len(samples)))
     cut = test_days[-OPT_VALID_DAYS] if len(test_days) > OPT_VALID_DAYS else test_days[0]
     old = load_strategy()
-    # 上次的機制不是用同一條封存線、同一套挑參數標準挑的（例如設立封存期以前、或舊標準 v1 挑的）→ 不沿用它的參數當「現行」，
-    # 否則「現行參數仍好就不換」會把用封存期資料、或用舊標準挑出來的參數帶過來
-    fresh = old.get("holdout_from") != str(HOLDOUT_FROM) or old.get("crit") != OPT_CRIT
+    # 上次的機制不是用同一條封存線挑的（例如設立封存期以前、用含封存期的資料挑的）→ 不沿用它的參數和門檻當「現行」，
+    # 否則「現行參數仍過關就不換」會把用封存期資料挑出來的參數帶過來
+    fresh = old.get("holdout_from") != str(HOLDOUT_FROM)
     if fresh and old.get("policy"):
-        log("上次的機制不是用封存線 %s 以前的資料、新標準 %s 挑的 → 這次的「現行參數」用書上的預設" % (HOLDOUT_FROM, OPT_CRIT))
+        log("上次的機制不是用封存線 %s 以前的資料挑的 → 這次從書上的預設參數重新挑、門檻用預設" % HOLDOUT_FROM)
     now = str(tw_now().date())
-    out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), holdout_from=str(HOLDOUT_FROM), crit=OPT_CRIT,
-               policy={}, stats={}, monthly={}, history=forward_dedupe(old.get("history"))[-30:], forward=forward_dedupe(old.get("forward"))[-40:])
+    out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), holdout_from=str(HOLDOUT_FROM), policy={}, stats={},
+               monthly={}, history=forward_dedupe(old.get("history"))[-30:], forward=forward_dedupe(old.get("forward"))[-40:])
     # 1) 檢討上一次：上次選的參數，在上次更新之後的真實日子裡做得怎樣（這段資料當時還沒發生＝真正的樣本外）
     #    上次更新已經在封存期裡 → 之後的日子都在封存期，不檢討（封存期的成績只在驗收時打開）
     #    同一天重跑：上次的參數今天才選、之後還沒有日子，不另記；同一天同一種盤只留最新一筆（forward_add）
@@ -3767,55 +3605,45 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
             P0 = (old.get("policy") or {}).get(st)
             if not P0 or not P0.get("on"):
                 continue
-            P0 = dict(DEFAULT_POLICY, **P0)
             fw = [x for x in samples if x["state"] == st and str(x["d"]) > old["updated"]]
-            r_ = _opt_stats(fw, P0)
-            rs_ = clus_stats([x for x in _psel(fw, P0) if x.get("sure")], lambda x: x["r"][P0["tp"]])
-            S0 = ((old.get("stats") or {}).get(st) or {})
-            exp_ = (S0.get("sure") or {}).get("win") if old.get("crit") == OPT_CRIT else (S0.get("valid") or {}).get("win")
-            rec = dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"],
-                       exp_avg=(S0.get("sure") or {}).get("avg"), exp_lb=(S0.get("sure") or {}).get("lb"),
-                       n_sure=rs_["n"], win_sure=rs_["win"], avg_sure=rs_["avg"])
-            out["forward"] = forward_add(out["forward"], rec)
-            log("檢討 %s：上次（%s）預期確定買得到平均 %s、勝率 %s%%；之後真實確定買得到 %d 筆、平均 %+.2f%%（全部樣本 %d 筆、勝率 %.0f%%、平均 %+.2f%%）" % (
-                st, old["updated"], _fmt_lb(rec["exp_avg"]), exp_, rs_["n"], rs_["avg"], r_["n"], r_["win"], r_["avg"]))
-    # 2) v2 門檻固定（不做遞迴自我修正：每週確定買得到的單只有幾筆，用這麼少的事後結果調門檻本身就容易過度擬合）
-    out["meta"] = dict(crit=OPT_CRIT, z=OPT2_Z, min_n=OPT2_MIN_N, min_days=OPT2_MIN_DAYS, switch=OPT2_SWITCH, tie=OPT2_TIE,
-                       note="新挑參數標準 %s 的門檻固定（確定買得到至少 %d 筆／%d 天、下界 > 0 才出手、新組合下界要高 %.1f 個百分點才換），不自動調整" % (
-                           OPT_CRIT, OPT2_MIN_N, OPT2_MIN_DAYS, OPT2_SWITCH))
+            r_ = _opt_stats(fw, dict(DEFAULT_POLICY, **P0))
+            exp_ = (((old.get("stats") or {}).get(st) or {}).get("valid") or {}).get("win")
+            out["forward"] = forward_add(out["forward"], dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"]))
+            log("檢討 %s：上次（%s）預期勝率 %s%%，之後真實 %d 筆、勝率 %.0f%%、平均 %+.2f%%" % (st, old["updated"], exp_, r_["n"], r_["win"], r_["avg"]))
+    # 2) 依檢討結果調整這次挑參數的門檻（遞迴：門檻本身也從結果學習）。只用封存線以前做的檢討
+    meta = meta_adjust(None if fresh else old.get("meta"), [] if fresh else [f for f in out["forward"] if not is_sealed(f.get("date") or "2000-01-01")])
+    out["meta"] = meta
+    vwin, switch = meta["min_vwin"], meta["switch"]
+    log("挑參數門檻：驗證勝率 ≥%d%%、換參數要多 %.0f 個百分點（%s）" % (vwin, switch, meta["note"]))
     combos = opt_combos()
     log("")
-    log("==== 每週自動優化 %s（%s ~ %s 合併挑參數，最近 %d 天從 %s 起另列參考；%d 組參數 × 多頭/震盪；只看確定買得到、扣成本後平均的按日分群下界；封存期 %s 以後不用）====" % (
-        OPT_CRIT, test_days[0], test_days[-1], OPT_VALID_DAYS, cut, len(combos), HOLDOUT_FROM))
-    log("門檻：確定買得到至少 %d 筆、%d 天；基準＝書上預設和現行參數裡下界較高的；新組合下界要高 %.1f 個百分點才換；下界 > 0 才出手" % (
-        OPT2_MIN_N, OPT2_MIN_DAYS, OPT2_SWITCH))
+    log("==== 每週自動優化（%s ~ %s，驗證期從 %s 起；%d 組參數 × 多頭/震盪；封存期 %s 以後不用）====" % (test_days[0], test_days[-1], cut, len(combos), HOLDOUT_FROM))
     for st in ("多頭", "震盪"):
         rows = [x for x in samples if x["state"] == st]
         tr = [x for x in rows if x["d"] < cut]; va = [x for x in rows if x["d"] >= cut]
         cur = dict(DEFAULT_POLICY, **({} if fresh else ((old.get("policy") or {}).get(st) or {})))
-        chosen, s, a, why, cands = opt_select(tr, va, combos, cur)
+        chosen, a, b, why, cands = opt_select(tr, va, combos, cur, vwin, switch)
         out["policy"][st] = chosen
-        recent = clus_stats([x for x in _psel(va, chosen) if x.get("sure")], lambda x: x["r"][chosen["tp"]])
-        out["stats"][st] = dict(crit=OPT_CRIT, sure={k: v for k, v in s.items() if k != "ok"}, assume=a, recent=recent,
-                                train=_opt_stats(tr, chosen), valid=_opt_stats(va, chosen), why=why, samples=len(rows),
-                                sure_samples=sum(1 for x in rows if x.get("sure")), passed=len(cands),
-                                cands=[dict(P=t[0], n=t[1]["n"], days=t[1]["days"], avg=t[1]["avg"], lb=t[1]["lb"], a_avg=t[2]["avg"], a_lb=t[2]["lb"]) for t in cands[:5]])
-        log("OPT %s：%s｜%s｜%s" % (st, "出手" if chosen["on"] else "不出手", _pkey(chosen), why))
-        log("   參考（假設收盤鎖漲停也買得到）：%d 筆 勝率 %.0f%% 平均 %+.2f%%｜最近 %d 天確定買得到 %d 筆 平均 %+.2f%%｜這種盤確定買得到的樣本共 %d／%d 筆、合格組合 %d" % (
-            a["n"], a["win"], a["avg"], OPT_VALID_DAYS, recent["n"], recent["avg"], out["stats"][st]["sure_samples"], len(rows), len(cands)))
+        # 保守對照：選定參數只算「確定買得到」（收盤沒鎖漲停）的樣本；舊樣本沒有 sure 欄位的不算
+        sure = _opt_stats([x for x in rows if x.get("sure")], chosen) if any("sure" in x for x in rows) else None
+        out["stats"][st] = dict(train=a, valid=b, why=why, samples=len(rows), passed=len(cands), sure=sure)
+        log("OPT %s：%s｜%s｜挑選期 %d筆 勝率%.0f%% 平均%+.2f%%｜驗證期 %d筆 勝率%.0f%% 平均%+.2f%%｜過關組合 %d" % (
+            st, "出手" if chosen["on"] else "不出手", "分數≥%d、連漲停≤%d根、%s、停利+%d%%" % (chosen["min_score"], chosen["max_streak"], "要破一年新高" if chosen["need_high"] else "不必破新高", round(chosen["tp"] * 100)),
+            a["n"], a["win"], a["avg"], b["n"], b["win"], b["avg"], len(cands)))
+        if sure is not None:
+            log("   保守對照（只算收盤沒鎖漲停、確定買得到的）：%d 筆 勝率 %.0f%% 平均 %+.2f%%" % (sure["n"], sure["win"], sure["avg"]))
         for t in cands[:5]:
-            log("   候選：%s → 確定買得到 %d 筆（%d 天）平均 %+.2f%% 下界 %s｜參考 假設買得到 平均 %+.2f%% 下界 %s" % (
-                _pkey(t[0]), t[1]["n"], t[1]["days"], t[1]["avg"], _fmt_lb(t[1]["lb"]), t[2]["avg"], _fmt_lb(t[2]["lb"])))
-        # 每月成績（用這週選出的參數；看機制是不是開始失效；全部樣本，只當參考）
+            log("   候選：%s → 挑選期 %d筆 %.0f%% %+.2f%%｜驗證期 %d筆 %.0f%% %+.2f%%" % (t[2], t[3]["n"], t[3]["win"], t[3]["avg"], t[4]["n"], t[4]["win"], t[4]["avg"]))
+        # 每月成績（用這週選出的參數；看機制是不是開始失效）
         mon = {}
         for x in rows:
             mon.setdefault(str(x["d"])[:7], []).append(x)
         out["monthly"][st] = {m: _opt_stats(v, dict(chosen)) for m, v in sorted(mon.items())}
         if (old.get("policy") or {}).get(st) != chosen:
             out["history"] = forward_add(out["history"], dict(date=now, state=st, policy=chosen, why=why))
-    # 空頭實驗室：空頭時做多 vs 各種做空，哪種會贏（研究用，不自動出手；照舊用 v1 的格子和門檻，不影響上線參數）
+    # 空頭實驗室：空頭時做多 vs 各種做空，哪種會贏（研究用，不自動出手）
     try:
-        lab, bfw = bear_lab(samples, short_rows, cut, opt_combos(OPT_GRID), OPT_MIN_VWIN, old, now)
+        lab, bfw = bear_lab(samples, short_rows, cut, combos, vwin, old, now)
         out["bear_lab"] = [{k: m_[k] for k in ("name", "side", "train", "valid", "lb", "pass") if k in m_} for m_ in lab[:8]]
         bf = forward_dedupe(old.get("bear_forward"), ("date", "name"))
         out["bear_forward"] = (forward_add(bf, bfw, ("date", "name")) if bfw else bf)[-30:]
@@ -4020,52 +3848,21 @@ def wf_stats(trades, etf=None, alld=None):
     if g > 1:
         tot = [sum(byd[d]) - avg * len(byd[d]) for d in byd]
         se = math.sqrt(sum(t * t for t in tot) * g / (g - 1)) / n
-        avg_lb = round(avg - t_q(g - 1) * se, 2)   # 和挑參數用的下界一樣，用 t 分位數（天數少時扣得比較多）
+        avg_lb = round(avg - 1.645 * se, 2)
     else:
         avg_lb = None
     out = dict(n=n, days=g, win=round(win, 1), lb=wilson_lb(win, n), avg=round(avg, 2), avg_lb=avg_lb, avg_lb_iid=round(avg - 1.645 * sd / math.sqrt(n), 2) if n > 1 else None,
                cum=round((cum - 1) * 100, 1), first=str(min(byd)), last=str(max(byd)))
     if etf and alld:
         nx = {alld[i]: alld[i + 1] for i in range(len(alld) - 1)}
-        er = []; ex = []
+        er = []
         for t in trades:
             a, b = _etf_px(etf, t["d"]), _etf_px(etf, nx.get(t["d"], t["d"]))
             if a and b:
-                e_ = (b / a - 1) * 100
-                er.append(e_); ex.append(dict(d=t["d"], v=t["r"] - e_))
+                er.append((b / a - 1) * 100)
         if er:
             out["etf_same_nights"] = round(sum(er) / len(er), 3)
-            # 和同樣那些晚上抱 0050 的差距（每筆報酬 − 同晚 0050），按日分群的標準誤、雙邊 95% 區間：區間不含 0 才算顯著
-            G = clus_stats(ex, lambda x: x["v"])
-            out["gap"] = round(G["avg"], 2)
-            if G["se"]:
-                q = t_q(G["days"] - 1, 1.96)
-                out.update(gap_se=G["se"], gap_lo=round(G["avg"] - q * G["se"], 2), gap_hi=round(G["avg"] + q * G["se"], 2),
-                           gap_t=round(G["avg"] / G["se"], 2) if G["se"] > 0 else None)
-                out["gap_sig"] = ("天數太少（<5 天），不判斷" if G["days"] < 5 else
-                                  "顯著贏 0050" if out["gap_lo"] > 0 else ("顯著輸 0050" if out["gap_hi"] < 0 else "差距不顯著"))
     return out
-
-def wf_nights(trades, etf, alld, d_from, d_to):
-    """同一段樣本外期間（d_from ~ d_to 每個交易日收盤買、隔天收盤算）三種做法的累積報酬（%）：
-    cash＝出手那晚用策略（同日平分）、沒出手放現金；mix＝沒出手的晚上抱 0050（不計 0050 換手成本，只當參考）；etf＝每晚都抱 0050（還原含配息）"""
-    if not etf or not alld or d_from is None or d_to is None:
-        return None
-    byd = {}
-    for t in trades:
-        byd.setdefault(t["d"], []).append(t["r"])
-    nights = [d for d in alld[:-1] if d_from <= d <= d_to]
-    nx = {alld[i]: alld[i + 1] for i in range(len(alld) - 1)}
-    c_cash = c_mix = c_etf = 1.0
-    for d in nights:
-        a, b = _etf_px(etf, d), _etf_px(etf, nx[d])
-        e_ = (b / a - 1) * 100 if a and b else 0.0
-        s_ = sum(byd[d]) / len(byd[d]) if d in byd else None
-        c_cash *= 1 + (s_ or 0.0) / 100
-        c_mix *= 1 + (s_ if s_ is not None else e_) / 100
-        c_etf *= 1 + e_ / 100
-    return dict(nights=len(nights), trade_nights=sum(1 for d in nights if d in byd), cash=round((c_cash - 1) * 100, 1),
-                mix=round((c_mix - 1) * 100, 1), etf=round((c_etf - 1) * 100, 1))
 
 def etf_period(etf, d_from, d_to):
     """同期間一直抱 0050：d_from 前一個收盤買、d_to 收盤賣（還原含配息）"""
@@ -4078,12 +3875,12 @@ def etf_period(etf, d_from, d_to):
         return None
     return round((etf[end[-1]] / etf[pre[-1]] - 1) * 100, 1)
 
-def walk_forward(samples, days, train=WF_TRAIN, min_train=WF_MIN_TRAIN, step=WF_STEP, embargo=WF_EMBARGO, valid=OPT_VALID_DAYS, crit=OPT_CRIT):
-    """滾動驗證：每一段只用「之前」的樣本，照每週優化同一套挑法挑參數（crit="v2"＝現行 opt_select；"v1"＝舊標準，只當對照），
+def walk_forward(samples, days, train=WF_TRAIN, min_train=WF_MIN_TRAIN, step=WF_STEP, embargo=WF_EMBARGO, valid=OPT_VALID_DAYS):
+    """滾動驗證：每一段只用「之前」的樣本，照每週優化同一套挑法（opt_select）挑參數，
     再用在接下來 step 天沒看過的樣本上計分。days＝依序的交易日（不可含封存期）；samples＝每週優化樣本格式。
     回傳 (folds, trades)：folds 每段挑到的參數；trades 樣本外的每一筆（含 sure＝確定買得到、P＝當時參數）。"""
     assert_no_holdout(days, "滾動驗證日期"); assert_no_holdout(samples, "滾動驗證樣本")
-    combos = opt_combos(OPT_GRID if crit == "v1" else OPT2_GRID)
+    combos = opt_combos()
     pos = {d: i for i, d in enumerate(days)}
     byi = {}
     for x in samples:
@@ -4099,13 +3896,9 @@ def walk_forward(samples, days, train=WF_TRAIN, min_train=WF_MIN_TRAIN, step=WF_
         for st in ("多頭", "震盪"):
             tr = [x for i in range(lo, cut_i) for x in byi.get(i, []) if x["state"] == st]
             va = [x for i in range(cut_i, hi) for x in byi.get(i, []) if x["state"] == st]
-            if crit == "v1":
-                chosen, a, b, why, cands = opt_select_v1(tr, va, combos, cur[st], OPT_MIN_VWIN, OPT_SWITCH)
-                f["policy"][st] = dict(chosen, train_n=a["n"], valid_n=b["n"], passed=len(cands))
-            else:
-                chosen, a, b, why, cands = opt_select(tr, va, combos, cur[st])
-                f["policy"][st] = dict(chosen, sure_n=a["n"], sure_days=a["days"], sure_avg=a["avg"], sure_lb=a["lb"], passed=len(cands))
+            chosen, a, b, why, cands = opt_select(tr, va, combos, cur[st], OPT_MIN_VWIN, OPT_SWITCH)
             cur[st] = chosen
+            f["policy"][st] = dict(chosen, train_n=a["n"], valid_n=b["n"], passed=len(cands))
         for i in range(k, min(k + step, len(days))):
             for x in byi.get(i, []):
                 P = cur.get(x["state"])
@@ -4121,15 +3914,11 @@ def _pkey(P):
     return "分≥%d 連≤%d %s +%d%%" % (P["min_score"], P["max_streak"], "新高" if P["need_high"] else "不限", round(P["tp"] * 100))
 
 def cap_per_day(trades, n=WF_MAXN):
-    """實盤每天最多 n 檔：同一天依分數高的先買（要傳全部候選，13:25 只掛前 n 檔；確定買得到要在取完前 n 檔之後才篩，不能先用收盤結果挑）"""
+    """實盤每天最多 n 檔：同一天依分數高的先買"""
     byd = {}
     for t in trades:
         byd.setdefault(t["d"], []).append(t)
     return [t for d in sorted(byd) for t in sorted(byd[d], key=lambda t: -t["sc"])[:n]]
-
-def sure_after_cap(trades, n=WF_MAXN):
-    """每天最多掛 n 檔時實際買到的：先照分數取每天前 n 檔候選（含收盤鎖漲停的），再留確定買得到的"""
-    return [t for t in cap_per_day(trades, n) if t["sure"]]
 
 def wf_stability(folds):
     """參數穩定度：每種盤的參數換了幾次、各組參數用了幾段、幾段不出手"""
@@ -4151,110 +3940,47 @@ def _wf_line(tag, S, etf_ret=None):
         ("｜同樣那些晚上抱 0050 平均 %+.3f%%" % S["etf_same_nights"]) if S.get("etf_same_nights") is not None else "",
         ("｜同期間一直抱 0050 %+.1f%%" % etf_ret) if etf_ret is not None else ""))
 
-def _wf_gap(S):
-    if S.get("gap") is None:
-        return "-"
-    return "%+.2f%%（95%% 區間 %s ~ %s，按日分群）→ %s" % (S["gap"], _fmt_lb(S.get("gap_lo")), _fmt_lb(S.get("gap_hi")), S.get("gap_sig") or "標準誤算不出來")
-
-def _wf_brief(S):
-    if not S.get("n"):
-        return "0 筆"
-    return "%d 筆（%d 天）平均 %+.2f%%（下界 %s）" % (S["n"], S["days"], S["avg"], _fmt_lb(S.get("avg_lb")))
-
-def _half(d):
-    return "%dH%d" % (d.year, 1 if d.month <= 6 else 2)
-
-def _wf_one(smp, dd, crit, etf, alld):
-    """跑一次滾動驗證（某一套挑參數標準）並整理成績；回傳 R"""
-    folds, trades = walk_forward(smp, dd, crit=crit)
-    sure = [t for t in trades if t["sure"]]
-    o_from = datetime.date.fromisoformat(folds[0]["start"]) if folds else None
-    o_to = datetime.date.fromisoformat(folds[-1]["end"]) if folds else None
-    o_next = alld[alld.index(o_to) + 1] if o_to in alld and alld.index(o_to) + 1 < len(alld) else o_to
-    er = etf_period(etf, o_from, o_next) if o_from else None
-    R = dict(crit=crit, oos=[str(o_from), str(o_to)], folds=len(folds), etf_hold=er,
-             sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(sure_after_cap(trades), etf, alld), all=wf_stats(trades, etf, alld),
-             by_state={st: wf_stats([t for t in sure if t["state"] == st], etf, alld) for st in ("多頭", "震盪")},
-             by_half={}, stability=wf_stability(folds), nights=wf_nights(sure, etf, alld, o_from, o_to),
-             on_folds={st: sum(1 for f in folds if f["policy"][st]["on"]) for st in ("多頭", "震盪")},
-             fold_policy=[dict(start=f["start"], **{st: (_pkey(f["policy"][st]) if f["policy"][st]["on"] else "不出手") for st in ("多頭", "震盪")}) for f in folds])
-    if o_from:
-        for h_ in sorted(set(_half(d) for d in alld if o_from <= d <= o_to)):
-            hd_ = [d for d in alld if o_from <= d <= o_to and _half(d) == h_]
-            hs = [t for t in sure if _half(t["d"]) == h_]
-            R["by_half"][h_] = dict(wf_stats(hs, etf, alld), nights=wf_nights(hs, etf, alld, hd_[0], hd_[-1]), span=[str(hd_[0]), str(hd_[-1])])
-    return R
-
-def _wf_log(tag, R, lab):
-    log("")
-    log("WF【%s・%s】樣本外 %s ~ %s，%d 段" % (tag, lab, R["oos"][0], R["oos"][1], R["folds"]))
-    log("WF " + _wf_line("主數字 確定買得到（收盤沒鎖漲停）", R["sure"], (R.get("nights") or {}).get("etf")))
-    log("WF   和同樣那些晚上抱 0050 的差距：%s" % _wf_gap(R["sure"]))
-    log("WF " + _wf_line("  每天最多掛 %d 檔（分數高先掛，再看哪些確定買得到）" % WF_MAXN, R["sure_cap"]))
-    log("WF " + _wf_line("  參考 假設鎖漲停也買得到", R["all"]))
-    for st, S in R["by_state"].items():
-        log("WF " + _wf_line("  確定買得到・%s" % st, S))
-    for h_, S in R["by_half"].items():
-        nt = S.get("nights") or {}
-        log("WF " + _wf_line("  確定買得到・%s" % h_, S) + "｜差距 %s｜這半年 %d 個晚上每晚抱 0050 %+.1f%%" % (_wf_gap(S), nt.get("nights", 0), nt.get("etf", 0.0)))
-    nt = R.get("nights") or {}
-    if nt:
-        log("WF   累積（同一段 %d 個晚上、出手 %d 晚）：策略（沒出手放現金）%+.1f%%｜策略＋沒出手的晚上抱 0050 %+.1f%%（不計 0050 換手成本）｜每晚都抱 0050 %+.1f%%" % (
-            nt["nights"], nt["trade_nights"], nt["cash"], nt["mix"], nt["etf"]))
-    for st, z in R["stability"].items():
-        log("WF   參數穩定度 %s：%d 段換了 %d 次、出手 %d 段、不出手 %d 段｜%s" % (st, z["folds"], z["changes"], R["on_folds"][st], z["off"], "、".join("%s×%d" % kv for kv in z["sets"][:6])))
-
 def run_walkforward_report(samples, px_samples, test_days, alld, etf, cov):
-    """滾動驗證報告：主統計＝有 13:00 盤中資料的日子（A 組規則）；日K近似的日子單獨列、不混進主統計。
-    同一批樣本、同樣的分段，並列「新標準 v2（現行 opt_select）」「舊標準 v1」「完全不出手、只抱 0050」。"""
+    """滾動驗證報告：主統計＝有 13:00 盤中資料的日子（A 組規則）；日K近似的日子單獨列、不混進主統計"""
     main = [x for x in samples if not is_sealed(x["d"])]
     days = before_holdout(test_days)
     # 有盤中資料的日子（加權指數 60 分 K 有、而且大部分股票有 60 分 K）：用有盤中樣本的第一天當起點
     d60 = sorted(set(x["d"] for x in main))
     log("")
-    log("==== 滾動驗證（walk-forward）：挑參數 %d 天（v1：最後 %d 天驗證；v2：合併算）、每 %d 天重挑、空 %d 天；封存期 %s 以後不用 ====" % (WF_TRAIN, OPT_VALID_DAYS, WF_STEP, WF_EMBARGO, HOLDOUT_FROM))
+    log("==== 滾動驗證（walk-forward）：挑參數 %d 天（最後 %d 天驗證）、每 %d 天重挑、空 %d 天；封存期 %s 以後不用 ====" % (WF_TRAIN, OPT_VALID_DAYS, WF_STEP, WF_EMBARGO, HOLDOUT_FROM))
     log("WF 資料：日K回測日 %s ~ %s（%d 天）；有 13:00 盤中樣本的日子 %s ~ %s；股票日缺 60 分 K %d／%d（缺的用日K近似、另列）" % (
         days[0], days[-1], len(days), d60[0] if d60 else "-", d60[-1] if d60 else "-", cov.get("miss", 0), cov.get("days", 0)))
-    log("WF 新標準 v2：%d 組（分數 %s × 停利 %s）；只看確定買得到、扣成本後平均的按日分群下界；至少 %d 筆／%d 天；新組合下界要高 %.1f 個百分點才換；下界 > 0 才出手" % (
-        len(opt_combos()), "／".join(str(x) for x in OPT2_GRID["min_score"]), "／".join("%d%%" % round(x * 100) for x in OPT2_GRID["tp"]), OPT2_MIN_N, OPT2_MIN_DAYS, OPT2_SWITCH))
-    log("WF 舊標準 v1：%d 組；挑選期勝率 Wilson 下界排序（含收盤鎖漲停、假設買得到的樣本）、驗證期勝率 ≥%d%%" % (len(opt_combos(OPT_GRID)), OPT_MIN_VWIN))
-    res = dict(holdout_from=str(HOLDOUT_FROM), crit=OPT_CRIT, params=dict(train=WF_TRAIN, valid=OPT_VALID_DAYS, step=WF_STEP, embargo=WF_EMBARGO, min_train=WF_MIN_TRAIN),
-               v2=dict(grid=OPT2_GRID, z=OPT2_Z, min_n=OPT2_MIN_N, min_days=OPT2_MIN_DAYS, switch=OPT2_SWITCH, tie=OPT2_TIE))
-    LAB = dict(v2="新標準 v2", v1="舊標準 v1")
-    # 日K近似沒有 13:00 盤中資料、分不出「收盤打開」的單（確定買得到必然 0 筆）→ v2 一定不出手，只跑 v1 當參考
-    for tag, smp, dd, crits in (("盤中", main, [d for d in days if d60 and d >= d60[0]], ("v2", "v1")),
-                                ("日K近似", px_samples, [d for d in days if not d60 or d < d60[0]], ("v1",))):
+    res = dict(holdout_from=str(HOLDOUT_FROM), params=dict(train=WF_TRAIN, valid=OPT_VALID_DAYS, step=WF_STEP, embargo=WF_EMBARGO, min_train=WF_MIN_TRAIN))
+    for tag, smp, dd in (("盤中", main, [d for d in days if d60 and d >= d60[0]]), ("日K近似", px_samples, [d for d in days if not d60 or d < d60[0]])):
         if len(dd) <= WF_MIN_TRAIN + WF_EMBARGO:
             log("WF %s：日子只有 %d 天，不夠滾動驗證" % (tag, len(dd)))
             continue
-        if tag != "盤中":
-            log("")
-            log("WF【日K近似】⚠ 用日K近似 13:00，會偷看收盤和收盤後的大盤狀態，只列參考；日K看不出 13:00 漲停、收盤打開的單，"
-                "「確定買得到」必然 0 筆，新標準 v2 一定不出手，所以只跑舊標準 v1 的樂觀版")
-        res[tag] = {}
-        for crit in crits:
-            R = _wf_one(smp, dd, crit, etf, alld)
-            res[tag][crit] = R
-            _wf_log(tag, R, LAB[crit])
-        if tag == "盤中" and "v2" in res[tag] and "v1" in res[tag]:
-            A, B = res[tag]["v2"], res[tag]["v1"]
-            na, nb = A.get("nights") or {}, B.get("nights") or {}
-            log("")
-            log("WF 對照【盤中】樣本外 %s ~ %s（%d 段、%d 個晚上）｜新標準 v2｜舊標準 v1｜完全不出手、只抱 0050" % (A["oos"][0], A["oos"][1], A["folds"], na.get("nights", 0)))
-            log("WF 對照 主數字 確定買得到｜%s｜%s｜—" % (_wf_brief(A["sure"]), _wf_brief(B["sure"])))
-            log("WF 對照 同晚抱 0050 平均｜%s｜%s｜—" % (("%+.2f%%" % A["sure"]["etf_same_nights"]) if A["sure"].get("etf_same_nights") is not None else "-",
-                                                ("%+.2f%%" % B["sure"]["etf_same_nights"]) if B["sure"].get("etf_same_nights") is not None else "-"))
-            log("WF 對照 差距（每筆 − 同晚 0050）｜%s｜%s｜—" % (_wf_gap(A["sure"]), _wf_gap(B["sure"])))
-            for h_ in sorted(set(A["by_half"]) | set(B["by_half"])):
-                SA, SB = A["by_half"].get(h_) or {}, B["by_half"].get(h_) or {}
-                log("WF 對照 %s｜%s、差距 %s｜%s、差距 %s｜每晚抱 0050 %+.1f%%" % (h_, _wf_brief(SA), ("%+.2f%%" % SA["gap"]) if SA.get("gap") is not None else "-",
-                    _wf_brief(SB), ("%+.2f%%" % SB["gap"]) if SB.get("gap") is not None else "-", ((SA.get("nights") or SB.get("nights") or {}).get("etf") or 0.0)))
-            log("WF 對照 累積：策略（沒出手放現金）｜%+.1f%%（出手 %d 晚）｜%+.1f%%（出手 %d 晚）｜每晚都抱 0050 %+.1f%%" % (
-                na.get("cash", 0.0), na.get("trade_nights", 0), nb.get("cash", 0.0), nb.get("trade_nights", 0), na.get("etf", 0.0)))
-            log("WF 對照 累積：策略＋沒出手的晚上抱 0050｜%+.1f%%｜%+.1f%%｜%+.1f%%" % (na.get("mix", 0.0), nb.get("mix", 0.0), na.get("etf", 0.0)))
-            for st in ("多頭", "震盪"):
-                za, zb = A["stability"][st], B["stability"][st]
-                log("WF 對照 參數穩定度 %s｜換 %d 次、出手 %d 段｜換 %d 次、出手 %d 段｜—" % (st, za["changes"], A["on_folds"][st], zb["changes"], B["on_folds"][st]))
+        folds, trades = walk_forward(smp, dd)
+        sure = [t for t in trades if t["sure"]]
+        oos0, oos1 = (min(t["d"] for t in trades), max(t["d"] for t in trades)) if trades else (None, None)
+        o_from = datetime.date.fromisoformat(folds[0]["start"]) if folds else None
+        o_to = datetime.date.fromisoformat(folds[-1]["end"]) if folds else None
+        o_next = alld[alld.index(o_to) + 1] if o_to in alld and alld.index(o_to) + 1 < len(alld) else o_to
+        er = etf_period(etf, o_from, o_next) if o_from else None
+        R = dict(oos=[str(o_from), str(o_to)], folds=len(folds), etf_hold=er,
+                 sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(cap_per_day(sure), etf, alld), all=wf_stats(trades, etf, alld),
+                 by_state={st: wf_stats([t for t in sure if t["state"] == st], etf, alld) for st in ("多頭", "震盪")},
+                 by_half={}, stability=wf_stability(folds), fold_policy=[dict(start=f["start"], **{st: (_pkey(f["policy"][st]) if f["policy"][st]["on"] else "不出手") for st in ("多頭", "震盪")}) for f in folds])
+        for t in sure:
+            R["by_half"].setdefault("%dH%d" % (t["d"].year, 1 if t["d"].month <= 6 else 2), []).append(t)
+        R["by_half"] = {k: wf_stats(v, etf, alld) for k, v in sorted(R["by_half"].items())}
+        log("")
+        log("WF【%s】樣本外 %s ~ %s，%d 段%s" % (tag, o_from, o_to, len(folds), "（⚠ 用日K近似 13:00，會偷看收盤和收盤後的大盤狀態，只列參考；日K看不出 13:00 漲停、收盤打開的單，所以「確定買得到」必然 0 筆，這串只能看假設買得到的樂觀版）" if tag != "盤中" else "（A 組規則：13:00 盤中選股）"))
+        log("WF " + _wf_line("主數字 確定買得到（收盤沒鎖漲停）", R["sure"], er))
+        log("WF " + _wf_line("  每天最多 %d 檔（分數高先買）" % WF_MAXN, R["sure_cap"]))
+        log("WF " + _wf_line("  參考 假設鎖漲停也買得到", R["all"]))
+        for st, S in R["by_state"].items():
+            log("WF " + _wf_line("  確定買得到・%s" % st, S))
+        for h_, S in R["by_half"].items():
+            log("WF " + _wf_line("  確定買得到・%s" % h_, S, etf_period(etf, datetime.date.fromisoformat(S["first"]), datetime.date.fromisoformat(S["last"])) if S.get("n") else None))
+        for st, z in R["stability"].items():
+            log("WF 參數穩定度 %s：%d 段換了 %d 次、不出手 %d 段｜%s" % (st, z["folds"], z["changes"], z["off"], "、".join("%s×%d" % kv for kv in z["sets"][:6])))
+        res[tag] = R
     print("WFJSON " + json.dumps(res, ensure_ascii=False, default=str), flush=True)
     try:
         with open(os.path.join(HERE, "wf_result.json"), "w", encoding="utf-8") as f:
@@ -4264,8 +3990,8 @@ def run_walkforward_report(samples, px_samples, test_days, alld, etf, cov):
     return res
 
 def holdout_report(samples, hold_samples, test_days, hold_days, alld, etf):
-    """封存期驗收（SUS_UNSEAL=1 才會跑）：只用封存線以前的樣本、照每週優化同一套挑法（opt_select，v2）挑一次參數
-    （現行參數用書上的預設，不沿用含封存期挑出來的 strategy.json），凍結後套在封存期，單獨列成績（含和同晚 0050 的差距）。"""
+    """封存期驗收（SUS_UNSEAL=1 才會跑）：只用封存線以前的樣本、照每週優化同一套挑法挑一次參數
+    （現行參數用書上的預設，不沿用含封存期挑出來的 strategy.json），凍結後套在封存期，單獨列成績。"""
     pre = [x for x in samples if not is_sealed(x["d"])]
     days = before_holdout(test_days)
     cut = days[-OPT_VALID_DAYS]
@@ -4276,7 +4002,7 @@ def holdout_report(samples, hold_samples, test_days, hold_days, alld, etf):
     trades = []
     for st in ("多頭", "震盪"):
         rows = [x for x in pre if x["state"] == st]
-        chosen, a, b, why, cands = opt_select([x for x in rows if x["d"] < cut], [x for x in rows if x["d"] >= cut], combos, dict(DEFAULT_POLICY))
+        chosen, a, b, why, cands = opt_select([x for x in rows if x["d"] < cut], [x for x in rows if x["d"] >= cut], combos, dict(DEFAULT_POLICY), OPT_MIN_VWIN, OPT_SWITCH)
         res["policy"][st] = chosen
         log("HOLDOUT %s 參數：%s（%s）" % (st, _pkey(chosen) if chosen["on"] else "不出手", why))
         if chosen["on"]:
@@ -4286,9 +4012,8 @@ def holdout_report(samples, hold_samples, test_days, hold_days, alld, etf):
     nxt = alld[alld.index(hold_days[-1]) + 1] if hold_days and hold_days[-1] in alld[:-1] else None
     er = etf_period(etf, hold_days[0], nxt or hold_days[-1]) if hold_days else None
     sure = [t for t in trades if t["sure"]]
-    res.update(etf_hold=er, sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(sure_after_cap(trades), etf, alld), all=wf_stats(trades, etf, alld))
+    res.update(etf_hold=er, sure=wf_stats(sure, etf, alld), sure_cap=wf_stats(cap_per_day(sure), etf, alld), all=wf_stats(trades, etf, alld))
     log("HOLDOUT " + _wf_line("主數字 確定買得到", res["sure"], er))
-    log("HOLDOUT   和同樣那些晚上抱 0050 的差距：%s" % _wf_gap(res["sure"]))
     log("HOLDOUT " + _wf_line("  每天最多 %d 檔" % WF_MAXN, res["sure_cap"]))
     log("HOLDOUT " + _wf_line("  參考 假設鎖漲停也買得到", res["all"]))
     print("HOLDOUTJSON " + json.dumps(res, ensure_ascii=False, default=str), flush=True)

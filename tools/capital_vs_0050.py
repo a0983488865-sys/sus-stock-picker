@@ -58,6 +58,10 @@ def build():
                            disposal_history, indicators, evaluate, classify_market, close_fill, is_limit_up, is_limit_down,
                            sell_next, policy_tp, fetch_0050_adj, ma)
     t0 = time.time()
+    # strategy.json 是 2026-12-16 用 2025-12～2026-12 的資料挑的（涵蓋封存期）→ 這份研究不用它，
+    # 一律用程式裡固定的 DEFAULT_POLICY（不是用這段資料挑的），封存期考試才是真的樣本外
+    m.STRAT = {}; m.PAUSE = {}
+    log("A 參數：固定 DEFAULT_POLICY %s（不用 strategy.json）" % m.DEFAULT_POLICY)
     RNG = os.environ.get("CAP_RANGE", "10y")
     snap, sdate = fetch_snapshot()
     codes = [c for c in snap if is_stock(c)]
@@ -245,7 +249,7 @@ def build():
                dates=[ds(d) for d in alld], twii=txc, state={ds(k): v for k, v in state.items()},
                etf={ds(k): v for k, v in etf.items()}, A=A, C=C,
                meta=dict(universe=len(data), gone=len(gone), gone_got=gone_got, gone_ex=ex_ok, gone_cov=cov,
-                         dec_miss=dcov["miss"], dec_days=dcov["days"], strategy=m.STRAT.get("updated")))
+                         dec_miss=dcov["miss"], dec_days=dcov["days"], strategy="固定 DEFAULT_POLICY %s" % m.DEFAULT_POLICY))
     os.makedirs(os.path.dirname(DATA), exist_ok=True)
     with gzip.open(DATA, "wt", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False)
@@ -297,6 +301,8 @@ def exit_default(t):
         if b[1] >= tpx + tk - 1e-9: return b[0], b[1], marks
         if b[2] >= tpx + tk - 1e-9: return b[0], tpx, marks
         return b[0], b[4], marks
+    if t["path"]:     # 一直跌停到資料結束：最後一根收盤算（不丟掉）
+        b = t["path"][-1]; return b[0], b[4], marks[:-1]
     return None, None, marks
 
 
@@ -325,6 +331,8 @@ def exit_rule(t, R):
         if R["sl"] == "ma20" and c < b[5]: pend = "ma20"
         if R["fast"] and c < e and c < prev: pend = "fast"     # 收盤虧損、而且比前一天更虧 → 隔天開盤走
         prev = c
+    if t["path"]:     # 路徑用完（含挑選期的單被切在封存線前）：最後一根收盤出場，不把卡住的爛單丟掉
+        return t["path"][-1][4] / e, len(t["path"]), stuck
     return None, None, False
 
 
@@ -516,7 +524,10 @@ def part1(J, X, P):
     P("")
     P("- 單筆＝起點投入 100 萬；每月＝每月第一個交易日投入 1 萬（所有做法拿到的錢完全一樣）。")
     P("- 單筆模式的「定期定額／不定額」＝把 100 萬分 12 個月買（不定額依離一年高點的跌幅買 0.5～3 倍，錢用完為止）；每月模式的單筆和定期定額相同，所以單筆只列在單筆模式。")
-    P("- 年化＝資金加權（XIRR）；最大跌幅用時間加權淨值算（不被新投入的錢稀釋）。")
+    P("- 年化＝資金加權（XIRR）；最大跌幅用時間加權淨值算（不被新投入的錢稀釋）。期間短（例如封存期 5 個多月）時年化會把數字放大，請看總報酬。")
+    P("- 單筆模式的定期定額在起點較晚的期間買不完 12 期，沒買的錢留在活存（會讓它在短期間看起來偏低）。")
+    P("- A 尾盤用固定的預設參數（DEFAULT_POLICY：多頭 45 分以上、連續漲停 ≤3、停利 6%），不用每週優化的 strategy.json（它挑參數的期間涵蓋封存期）。")
+    P("- C 波段的個股價格沒含配息（Yahoo 只調整分割），報酬約低估每年 2～3%；但 10 年前就掛牌、之後下市的股票大多抓不到，又會讓 C 偏高。兩者方向相反，C 的數字要打折看。")
     P("")
     out = {}
     def table(title, starts, end, strats, modes=("lump", "month")):
@@ -525,8 +536,8 @@ def part1(J, X, P):
             P("")
             P("**%s**（起點 %s；終點 %s）" % ("單筆 100 萬" if mode == "lump" else "每月 1 萬", "、".join(s.strftime("%Y-%m") for s in starts), end))
             P("")
-            P("| 做法 | 起點數 | 最終資產（中位數） | 投入 | 年化（中位數） | 最差起點年化 | 最差起點 | 最大跌幅（最糟） | 交易次數（中位數） |")
-            P("|---|---|---|---|---|---|---|---|---|")
+            P("| 做法 | 起點數 | 最終資產（中位數） | 投入 | 總報酬（中位數） | 年化（中位數） | 最差起點年化 | 最差起點 | 最大跌幅（最糟） | 交易次數（中位數） |")
+            P("|---|---|---|---|---|---|---|---|---|---|")
             for k, nm in strats:
                 if mode == "month" and k == "etf_lump": continue
                 rs = []
@@ -538,7 +549,8 @@ def part1(J, X, P):
                 ws, wr = min(rs, key=lambda x: x[1]["irr"])
                 inv = sorted(r["invested"] for _, r in rs)
                 med = lambda a: a[len(a) // 2]
-                P("| %s | %d | %s | %s | %+.1f%% | %+.1f%% | %s | %.0f%% | %d |" % (nm, len(rs), format(round(med(fin)), ","), format(round(med(inv)), ","),
+                tot = sorted(r["final"] / r["invested"] - 1 for _, r in rs)
+                P("| %s | %d | %s | %s | %+.1f%% | %+.1f%% | %+.1f%% | %s | %.0f%% | %d |" % (nm, len(rs), format(round(med(fin)), ","), format(round(med(inv)), ","), med(tot) * 100,
                   med(irr) * 100, wr["irr"] * 100, ws.strftime("%Y-%m"), min(r["mdd"] for _, r in rs) * 100, med(sorted(r["n"] for _, r in rs))))
                 out[(title, mode, k)] = dict(irr=med(irr), worst=wr["irr"], mdd=min(r["mdd"] for _, r in rs), final=med(fin))
                 print("CAP P1 %s|%s|%s irr_med=%.3f worst=%.3f(%s) mdd=%.3f final=%d n=%d" % (title[:6], mode, k, med(irr), wr["irr"], ws, min(r["mdd"] for _, r in rs), med(fin), len(rs)))
@@ -589,7 +601,7 @@ def part2(J, X, P):
         r = xp / t["c0"] - 1 - cost_rt(LUMP / A_SLOTS)
         xd = dd(xd)
         if d not in etf or xd not in etf: continue
-        rows.append(("A", t["st"], big(d), r, etf[xd] / etf[d] - 1))
+        rows.append(("A", t["st"], big(d), r, etf[xd] / etf[d] - 1, d))
     for per in J["C"]:
         d0 = dd(per["d0"])
         if is_sealed(d0): continue
@@ -602,11 +614,13 @@ def part2(J, X, P):
             px_ = Ds[pos[xd] - 1] if xd in pos else None
             if not px_: continue
             r = xo / px[0][1] - 1 - cost_rt(LUMP / C_N)
-            rows.append(("C", X["state"].get(d0, "?"), big(d0), r, etf[px_] / etf[pe] - 1))
+            rows.append(("C", X["state"].get(d0, "?"), big(d0), r, etf[px_] / etf[pe] - 1, d0))
     for strat in ("A", "C"):
         P("### %s" % ("A 尾盤短線（每筆抱一晚左右）" if strat == "A" else "C 波段（每筆抱 20 天）"))
         P("")
-        P("| 情境 | 筆數 | 贏 0050 的比例 | 勝率下界 | 平均淨報酬 | 同期 0050 | 平均多賺 |")
+        P("（同一天／同一期的單會一起漲跌，不是獨立樣本；「獨立天數」才是真正的事件數，下界要再打折）")
+        P("")
+        P("| 情境 | 筆數（獨立天數） | 贏 0050 的比例 | 勝率下界 | 平均淨報酬 | 同期 0050 | 平均多賺 |")
         P("|---|---|---|---|---|---|---|")
         R = [x for x in rows if x[0] == strat]
         groups = [("全部", R)] + [(s, [x for x in R if x[1] == s]) for s in ("多頭", "震盪", "空頭")] + \
@@ -618,8 +632,9 @@ def part2(J, X, P):
                 P("| %s | 0 | - | - | - | - | - |" % nm); continue
             k = sum(1 for x in G if x[3] > x[4])
             ar = sum(x[3] for x in G) / n; ae = sum(x[4] for x in G) / n
-            P("| %s | %d%s | %.0f%% | %.0f%% | %+.2f%% | %+.2f%% | %+.2f%% |" % (nm, n, "（小樣本）" if n < 30 else "", k * 100 / n, wilson(k, n) * 100, ar * 100, ae * 100, (ar - ae) * 100))
-            print("CAP P2 %s %s n=%d beat=%.2f lb=%.2f avg=%.4f etf=%.4f" % (strat, nm, n, k / n, wilson(k, n), ar, ae))
+            nd = len(set(x[5] for x in G))
+            P("| %s | %d（%d）%s | %.0f%% | %.0f%% | %+.2f%% | %+.2f%% | %+.2f%% |" % (nm, n, nd, "（小樣本）" if nd < 30 else "", k * 100 / n, wilson(k, n) * 100, ar * 100, ae * 100, (ar - ae) * 100))
+            print("CAP P2 %s %s n=%d days=%d beat=%.2f lb=%.2f avg=%.4f etf=%.4f" % (strat, nm, n, nd, k / n, wilson(k, n), ar, ae))
         P("")
 
 
@@ -645,17 +660,21 @@ def rname(R):
 
 
 def run_rule(trades, R, Ds_pos):
-    out = []; streak = 0; pause_until = -1
+    """連虧休息只看「今天進場以前已經出場」的單（依出場順序），不偷看還沒結束的單"""
+    out = []; done = []; streak = 0; pause_until = -1; seen = 0
     for t in trades:
         i = Ds_pos.get(t["_d"], -1)
-        if R["pause"] and i <= pause_until: continue
+        if R["pause"]:
+            done.sort()
+            while seen < len(done) and done[seen][0] < i:
+                xi, r_ = done[seen]; seen += 1
+                streak = streak + 1 if r_ < 0 else 0
+                if streak >= 2: pause_until = xi + 5; streak = 0
+            if i <= pause_until: continue
         g, n, stopped = exit_rule(t, R)
         if g is None: continue
         r = g - 1 - cost_rt(LUMP / A_SLOTS)
-        out.append((t["_d"], r, n))
-        streak = streak + 1 if r < 0 else 0
-        if R["pause"] and streak >= 2:
-            pause_until = i + n + 5; streak = 0
+        out.append((t["_d"], r, n)); done.append((i + n, r))
     return out
 
 
@@ -665,9 +684,8 @@ def stat(rs):
     a = [x[1] for x in rs]; m_ = sum(a) / n
     sd = math.sqrt(sum((x - m_) ** 2 for x in a) / (n - 1))
     k = sum(1 for x in a if x > 0)
-    q = [x[1] / x[2] for x in rs]; mq = sum(q) / n; sq = math.sqrt(sum((x - mq) ** 2 for x in q) / (n - 1))
     return dict(n=n, avg=m_, lb=m_ - 1.645 * sd / math.sqrt(n), win=k / n, wlb=wilson(k, n), perday=m_ / (sum(x[2] for x in rs) / n),
-                lbd=mq - 1.645 * sq / math.sqrt(n))
+                lbd=(m_ - 1.645 * sd / math.sqrt(n)) / (sum(x[2] for x in rs) / n))
 
 
 def part3(J, X, P):
@@ -681,8 +699,10 @@ def part3(J, X, P):
             t = dict(t); t["_d"] = dd(t["d"]); T.append(t)
     T.sort(key=lambda t: (t["_d"], -t["sc"]))
     pre = [t for t in T if not is_sealed(t["_d"])]; ho = [t for t in T if is_sealed(t["_d"])]
+    for t in pre: t["path"] = [b for b in t["path"] if not is_sealed(dd(b[0]))]
+    pre = [t for t in pre if t["path"]]
     P("- 樣本：封存期以前 %d 筆（挑規則用）、封存期 %d 筆（考試用）。規則組合 %d 種 → 組合數比樣本數多很多，**很容易挑到運氣好的**，所以：" % (len(pre), len(ho), len(G)))
-    P("  - 挑法不用平均報酬，用「每持有一天報酬的 95% 單邊下界」（樣本少、波動大就扣比較多；抱越久占用資金越久，所以除以天數），而且至少要 30 筆。")
+    P("  - 挑法不用平均報酬，用「每持有一天報酬的 95% 單邊下界」＝平均每筆報酬的下界 ÷ 平均持有天數（樣本少、波動大就扣比較多；抱越久占用資金越久），而且至少要 30 筆。")
     P("  - 挑出來的前 3 名和現行做法（隔天 +停利或收盤賣）一起拿去封存期考試，只看一次。")
     P("- 停損紀律（巨人傑公開講過的）：「虧損擴大就快停損」＝收盤虧損、而且比前一天更虧就隔天開盤賣；「兩邊都停損就休息」＝這裡只做多，改成「連續 2 筆虧損就休息 5 個交易日」。")
     P("- 日K 看不到盤中先後：同一天同時碰到停利和停損一律當作先停損；跌破月線、虧損擴大這種收盤才知道的，隔天開盤才賣。")
@@ -692,7 +712,7 @@ def part3(J, X, P):
         s = stat(run_rule(pre, R, Ds_pos)); res.append((R, s))
     ok = [x for x in res if x[1]["n"] >= 30]
     ok.sort(key=lambda x: -x[1]["lbd"])
-    base = dict(tp=0.06, trail=None, sl=None, hold=1, fast=False, pause=False)
+    base = dict(tp=0.06, trail=None, sl=None, hold=1, fast=False, pause=False)   # ＝這份研究 A 用的固定 DEFAULT_POLICY（停利 6%、隔天賣）
     P("### 3a 單一規則的效果（其他條件固定在「停利+6%／不停損／最多抱 1 天」，封存期以前）")
     P("")
     P("| 規則 | 筆數 | 勝率 | 勝率下界 | 平均每筆 | 平均下界 | 每持有一天 |")

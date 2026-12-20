@@ -5,7 +5,14 @@ on:
   push:
     branches: ["claude/fillable-edge"]
     paths: ["tools/fillable_edge.py", ".github/workflows/fillable.yml"]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "重新抓資料（false＝用分支上已存的 research/fillable_data.json.gz）"
+        default: "true"
+      exam:
+        description: "打開封存期考試（只考一次）"
+        default: "false"
 permissions:
   contents: write
 concurrency:
@@ -22,10 +29,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
-      - name: 建資料並分析（封存期不打開）
+      - name: 建資料並分析（封存期預設不打開）
         env:
           TZ: Asia/Taipei
-        run: python tools/fillable_edge.py --build --analyze
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.build }}" != "false" ]; then ARGS="--build --analyze"; fi
+          if [ "${{ github.event.inputs.exam }}" = "true" ]; then ARGS="$ARGS --exam"; fi
+          python tools/fillable_edge.py $ARGS
       - name: 資料和報告存回這個分支
         if: always()
         run: |

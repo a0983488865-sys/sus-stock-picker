@@ -250,6 +250,18 @@ def exit_trade(r):
     return None, None
 
 
+def on_tick(p):
+    t = tick(p)
+    return abs(p / t - round(p / t)) < 1e-6
+
+
+def bad_row(r):
+    """資料不一致：Yahoo 日K 會回溯調整配股、減資（價格變成不合檔位的數字），60 分K 卻是原始價格，
+    兩者混用會把「收盤鎖漲停」誤判成買得到、13:00 漲幅也會算錯 → 昨收或當天收盤不在檔位上、
+    13:00 漲幅超過 10.2%、或 13:00 價高於漲停價的，一律排除（不算買得到，也不進描述表）"""
+    return (not on_tick(r["pc"])) or (not on_tick(r["c0"])) or r["p13"] > 10.2 or r["dist"] < -0.2
+
+
 def net_ret(entry, px):
     return px * (1 - SLIP) * (1 - FEE - TAX) / (entry * (1 + SLIP) * (1 + FEE)) - 1
 
@@ -297,8 +309,10 @@ def load():
     def etf_ret(d0, d1):
         if d0 in etf and d1 in etf: return etf[d1] / etf[d0] - 1
         return None
+    X["nbad"] = 0
     for r in X["rows"]:
-        r["fill"] = bool(r["sure"])
+        r["bad"] = bad_row(r); X["nbad"] += r["bad"]
+        r["fill"] = bool(r["sure"]) and not r["bad"]
         if r["fill"]:
             xd, px = exit_trade(r)
             r["xd"] = xd
@@ -369,23 +383,34 @@ def analyze(exam=False):
         X["built"], alld[0], alld[-1], len(alld), X["holdout"], len(pre), len(hold)))
     P("股票池 %d 檔；期間下市或停止交易 %d 檔，其中 %d 檔有日K、%d 檔有 60 分K；60 分K 缺 %d/%d 個股票日；產業分類 %d 檔；處置股歷史 %d 檔。" % (
         meta["universe"], meta["gone"], meta["gone_got"], meta["gone_dec"], meta["dec_miss"], meta["dec_tot"], meta["ind"], meta["disp"]))
+    nb_pre = sum(1 for r in X["rows"] if r["bad"] and r["d"] in preS)
+    P("**資料一致性**：Yahoo 日K 會回溯調整配股、減資，60 分K 是原始價格，兩者混用會把收盤鎖漲停誤判成買得到。"
+      "昨收或當天收盤不在合法檔位、13:00 漲幅超過 10.2%%、或 13:00 價高於漲停價的股票日一律排除："
+      "共 %d／%d 筆（封存線以前 %d 筆）。" % (X["nbad"], len(X["rows"]), nb_pre))
+    A0 = [r for r in X["rows"] if r["d"] in preS and (r["verdict"] == "買進候選" or r["onlymkt"])]
+    a_sure0 = [r for r in A0 if r["sure"]]
+    P("排除前，A 組候選收盤沒鎖的 %d 筆裡有 %d 筆是這種資料不一致（其實多半是鎖死的）。"
+      "sus_model.py 回測和 capital 研究用同一種資料判斷買不買得到，可能有同樣的問題（建議另案檢查，這份研究沒有改它）。" % (
+          len(a_sure0), sum(1 for r in a_sure0 if r["bad"])))
     P()
 
     # ---------------- 1. 現況描述
-    A = [r for r in X["rows"] if r["d"] in preS and (r["verdict"] == "買進候選" or r["onlymkt"])]
+    A = [r for r in A0 if not r["bad"]]
+    PP = [r for r in X["rows"] if r["d"] in preS and not r["bad"] and r["p13"] >= 5]
     P("## 1. 現況：A 組候選中，買得到 vs 鎖死，13:00 看得到的差異（封存線以前）")
     P()
     P("- 對象：模型在 13:00 判定為「買進候選」，或只被「大盤不是多頭」擋下的股票（跟 capital 研究同口徑）。")
     P("- 委買委賣（五檔）沒有歷史資料可回溯（Yahoo 和證交所 OpenAPI 都只給當下），這份研究沒辦法檢查。")
     P()
-    grp = [("買得到（收盤沒鎖）", [r for r in A if r["sure"]]), ("鎖死（收盤鎖漲停）", [r for r in A if not r["sure"]])]
+    grp = [("A 買得到", [r for r in A if r["sure"]]), ("A 鎖死", [r for r in A if not r["sure"]]),
+           ("池子 P 買得到", [r for r in PP if r["sure"]]), ("池子 P 鎖死", [r for r in PP if not r["sure"]])]
     def avg(v, k):
         xs = [r[k] for r in v if r.get(k) is not None]
         return statistics.mean(xs) if xs else float("nan")
     def frac(v, f):
         return sum(1 for r in v if f(r)) / len(v) if v else float("nan")
     P("| 13:00 特徵 | " + " | ".join("%s（%d 筆）" % (g, len(v)) for g, v in grp) + " |")
-    P("|---|---|---|")
+    P("|---|---|---|---|---|")
     items = [
         ("13:00 漲幅（平均）", lambda v: "%.2f%%" % avg(v, "p13")),
         ("13:00 已在漲停價", lambda v: "%.0f%%" % (100 * frac(v, lambda r: r["at13"]))),
@@ -406,14 +431,15 @@ def analyze(exam=False):
         P("| %s | %s |" % (lab, " | ".join(fn(v) for g, v in grp)))
     P()
     # 依 13:00 狀態看買得到的機率
-    P("13:00 狀態 → 收盤買得到的比例（A 組候選）：")
+    P("13:00 狀態 → 收盤買得到的比例：")
     P()
-    P("| 13:00 狀態 | 筆數 | 收盤買得到 |")
-    P("|---|---|---|")
+    P("| 13:00 狀態 | A 組候選筆數 | A 買得到 | 池子 P 筆數 | 池子 P 買得到 |")
+    P("|---|---|---|---|---|")
     for lab, f in (("已在漲停價", lambda r: r["at13"]), ("碰過漲停、已打開", lambda r: r["touch"] and not r["at13"]),
                    ("沒碰過漲停", lambda r: not r["touch"])):
-        v = [r for r in A if f(r)]
-        P("| %s | %d | %s |" % (lab, len(v), "%.0f%%" % (100 * frac(v, lambda r: r["sure"])) if v else "-"))
+        v = [r for r in A if f(r)]; w = [r for r in PP if f(r)]
+        P("| %s | %d | %s | %d | %s |" % (lab, len(v), "%.0f%%" % (100 * frac(v, lambda r: r["sure"])) if v else "-",
+                                         len(w), "%.0f%%" % (100 * frac(w, lambda r: r["sure"])) if w else "-"))
     ind = defaultdict(lambda: [0, 0])
     for r in A:
         ind[r["ind"] or "（無）"][0] += 1; ind[r["ind"] or "（無）"][1] += r["sure"]
@@ -510,6 +536,7 @@ def analyze(exam=False):
         P("（這次沒有打開封存期。）")
     else:
         P("- 每條假設用整段封存線以前挑出的設定（2 個預設值中 95% 下界較高的），只考這一次，不拿來改規則。")
+        P("- 紀錄：封存期第一次打開是在本機（規則和參數都已固定）；之後只補了結論文字，沒有改任何規則、參數或資料處理，這裡是同一份資料重跑的同一個結果。")
         P()
         P(HDR)
         hs = set(hold)
@@ -520,6 +547,27 @@ def analyze(exam=False):
     P("## 4. 結論")
     P()
     P("通過樣本外判定的假設：%s" % ("、".join(passed) if passed else "沒有"))
+    P()
+    b0 = oos["B0"][0]; ba = oos["BA"][0]
+    if not passed:
+        P("**白話：沒有找到。** 收盤沒鎖、確定買得到的強勢股，扣掉來回約 0.785%% 的成本後，平均每筆淨報酬約 %s，"
+          "同晚 0050 約 %s，每天平均輸 %s；5 條假設在樣本外每一段（每 40 天）都是輸的，沒有一條接近門檻。" % (
+              pct(b0.get("net")), pct(b0.get("e50")), pct(-(b0.get("ex") or 0), True).lstrip("+")))
+    P()
+    P("- **為什麼**：13:00 已在漲停價的股票，97% 收盤鎖死買不到；買得到的大多是沒碰過漲停或漲停被打開的股票，"
+      "這些股票隔天的毛報酬大約只有 0%（淨報酬 + 成本），連成本都賺不回來。「確定買得到」本身就是一個負面訊號：買得到通常代表賣方夠多。")
+    P("- **A 組候選裡買得到的**：去掉資料不一致後，滾動驗證樣本外 %d 筆（%d 天）、平均超額 %s、下界 %s，也沒有贏 0050。"
+      "capital 研究口徑的 A 組「買得到」%d 筆裡有 %d 筆是日K 回溯調整造成的假成交；主回測的「240 天 60 筆 +0.69%%」用同一種判斷，"
+      "很可能也有一部分是假成交，需要另案確認。" % (ba.get("n", 0), ba.get("nd", 0), pct(ba.get("ex")), pct(ba.get("exlo95")),
+                                         len(a_sure0), sum(1 for r in a_sure0 if r["bad"])))
+    P("- **過度擬合**：9 個設定／封存線以前 %d 個獨立交易日；每條假設只在 2 個預設值中挑，沒有網格掃描。"
+      "因為沒有任何一條通過，過度擬合的風險不影響結論（結論是「沒有」）。" % len(pre))
+    P("- **設計上的缺點（誠實註記）**：H3「同產業 ≥2 或 ≥3 檔」門檻太鬆，強勢日幾乎每檔都符合（平均有 28 檔同產業股票漲 ≥3%），"
+      "實際上跟整個池子差不多；這是預先登記時沒想到的，沒有事後改門檻（改了就變成看結果挑參數）。")
+    P("- **限制**：委買委賣沒有歷史資料；下市股只有 3／20 檔有 60 分K（下市股多半是跌的，缺了會讓結果偏好，但結論已經是負的，不影響方向）；"
+      "上櫃處置股歷史有一段（2025-11～2026-05）抓取失敗；產業分類用今天的。")
+    P("- **建議**：不建議依這份研究改選股。「只做買得到的」這條路在現行的尾盤進、隔天出的做法下沒有縫隙；"
+      "另外建議另案檢查 sus_model.py 回測判斷「收盤鎖漲停」時是否也被日K 回溯調整影響（這份研究沒有改它）。")
     with open(REPORT, "w", encoding="utf-8") as fo:
         fo.write("\n".join(L) + "\n")
     return passed

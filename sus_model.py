@@ -1020,7 +1020,8 @@ BT_CAVEAT = "回測僅含現存股票，勝率可能高估"
 
 def s_bt_text(bt):
     """S 做空試跑的回測成績（backtest_summary.json 的 short_s，和模擬單同一套規則與成本），沒有資料就不寫數字"""
-    ss = (bt or {}).get("short_s") or {}
+    bt = bt or {}
+    ss = bt.get("short_s") or {}
     by = ss.get("by") or {}
     per = bt.get("period") or ["?", "?"]
     parts = []
@@ -1032,7 +1033,7 @@ def s_bt_text(bt):
             parts.append("%s 沒有樣本" % st)
     if not by:
         return "回測數字還沒更新（等下次每週回測）；"
-    return "回測 %s～%s（同一套規則、已扣成本、含下市股）：%s。空頭日很少、樣本集中在少數幾天，數字只供參考；" % (per[0], per[1], "；".join(parts))
+    return "回測 %s～%s（同一套規則、已扣成本、含下市股；S 只在空頭下單，震盪、多頭只是對照）：%s。空頭日很少、樣本集中在少數幾天，數字只供參考；" % (per[0], per[1], "；".join(parts))
 
 def bt_regime_note(st):
     bt = load_bt(); g = (bt.get("regime") or {}).get(st)
@@ -3829,7 +3830,7 @@ def research_short(data, test_days, states, tw, disp_on=None):
     """做空研究：各種放空訊號在多頭／震盪／空頭時的勝率與平均報酬（已扣成本）。
     假設都借得到券、空得到（實際上處置股、平盤下限制、券源不足會更差）；
     隔天一字漲停買不回來 → 順延到能買的那天開盤回補（軋空風險算進去）。
-    回測股票池只含現在還上市的股票：下市的爛股不在裡面，對放空是「偏保守」。"""
+    回測股票池含回測期間下市或停止交易的股票（2026-12-17 起）；放空後停牌、沒有下一根 K 線的單不計入。"""
     from collections import defaultdict
     S = defaultdict(lambda: dict(n=0, w=0, r=0.0, sq=0))
     RW = []   # 空頭日的每一筆（給每週「空頭實驗室」分挑選期／驗證期）

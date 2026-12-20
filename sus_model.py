@@ -654,7 +654,7 @@ BRAKE_N, BRAKE_MIN_WIN, BRAKE_MAX_LOSS = 6, 3, -6.0   # 最近 6 筆勝不到 3 
 BRAKE_COOL = 5
 
 def _pol_key(p):
-    p = dict(DEFAULT_POLICY, **(p or {}))
+    p = dict(DEFAULT_POLICY, **(p if isinstance(p, dict) else {}))
     return (bool(p.get("on")), p.get("min_score"), p.get("max_streak"), bool(p.get("need_high")), round(float(p.get("tp") or 0), 4))
 
 def brake_new_policy(state, pz):
@@ -2765,6 +2765,7 @@ def run_site(outdir, workers=4):
     led = {}
     try:
         led = update_paper(evals, sdate, M.get("state"), turn_on=bool(TA.get("on")))
+        PAUSE.clear(); PAUSE.update(led.get("pause") or {})   # 網頁卡片顯示今天收盤後剛觸發或剛解除的緊急煞車（只影響顯示）
         with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:
             json.dump(led, f, ensure_ascii=False, separators=(",", ":"))
         ptxt = paper_html(led)

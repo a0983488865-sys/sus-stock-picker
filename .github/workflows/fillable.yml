@@ -1,0 +1,37 @@
+name: 研究：確定買得到的縫隙
+# 研究用（tools/fillable_edge.py）：只在 claude/fillable-edge 分支觸發。抓資料、算報告（不打開封存期），
+# 把資料和報告 commit 回這個分支（沙盒下載不到 artifact）。不動網站、不寫 main。
+on:
+  push:
+    branches: ["claude/fillable-edge"]
+    paths: ["tools/fillable_edge.py", ".github/workflows/fillable.yml"]
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: fillable
+  cancel-in-progress: false
+jobs:
+  fillable:
+    if: github.ref == 'refs/heads/claude/fillable-edge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: 建資料並分析（封存期不打開）
+        env:
+          TZ: Asia/Taipei
+        run: python tools/fillable_edge.py --build --analyze
+      - name: 資料和報告存回這個分支
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f research/fillable_data.json.gz research/fillable_report.md || true
+          git diff --cached --quiet && exit 0
+          git commit -m "研究資料：確定買得到的縫隙（Actions run ${{ github.run_id }}）"
+          for i in 1 2 3; do git pull --rebase origin claude/fillable-edge && git push origin HEAD:claude/fillable-edge && break; sleep 5; done

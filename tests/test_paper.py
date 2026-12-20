@@ -199,6 +199,21 @@ check("震盪不出手時不列買進候選、也不進減量名單", e_["verdic
 m.STRAT = {}
 e_ = m.evaluate("9999", "測試", I, {}, {"state": "震盪"}, I["date"])
 check("沒有機制檔時維持舊規則（74 分漲停股在震盪進減量名單）", e_["score"] >= 45 and bool(m.mark_reduce([e_], {"state": "震盪"})))
+# 12b) 多頭暫停或不出手時，候選（盤中 A、收盤後 B 都從這裡來）也要跟著停，和網站寫的「暫停出手」一致
+_PB = dict(on=True, min_score=45, max_streak=3, need_high=False, tp=0.04)
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_PB), "震盪": dict(_PB)})
+m.PAUSE.clear()
+e_ = m.evaluate("9999", "測試", I, {}, {"state": "多頭"}, I["date"])
+check("多頭正常出手：同一檔漲停股是買進候選（對照組）", e_["verdict"] == "買進候選")
+m.PAUSE.update({"多頭": dict(since="2026-12-05", why="測試", policy=dict(_PB))})
+e_ = m.evaluate("9999", "測試", I, {}, {"state": "多頭"}, I["date"])
+check("多頭緊急煞車中 → 不列買進候選（改前照樣列、模擬單 A／B 照記）", e_["verdict"] == "觀察" and any("緊急煞車暫停出手" in w for w in e_["warns"]))
+check("多頭煞車中的觀察不會跑進震盪減量名單", not m.mark_reduce([e_], {"state": "多頭"}))
+m.PAUSE.clear()
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_PB, on=False), "震盪": dict(_PB)})
+e_ = m.evaluate("9999", "測試", I, {}, {"state": "多頭"}, I["date"])
+check("每週優化把多頭設成不出手 → 不列買進候選，寫明本週機制不出手", e_["verdict"] == "觀察" and any("大盤多頭：本週機制在這種盤不出手" in w for w in e_["warns"]))
+m.STRAT = {}
 
 # 13) 遞迴自我修正：連續高估 → 門檻變嚴；算準 → 放寬回預設；上下限
 hi = [dict(expected=75, n=10, win=55)] * 3
@@ -262,6 +277,29 @@ check("換參數解除時，解除日記成機制檔更新日（週六），週�
 led3["orders"] += [dict(d0="2026-12-%02d" % (15 + k), mode="A", st="closed", ret=-1.0) for k in range(5)]
 m.update_brake(led3, D(2026, 12, 21))
 check("換參數後新機制的 6 筆（含週一那筆）都虧 → 再暫停", "多頭" in led3["pause"] and led3["pause"]["多頭"]["since"] == "2026-12-21")
+# 14a) 煞車累積起點：只有參數真的換了才歸零；每週六重寫同一組參數不歸零
+_L = lambda days, ret: [dict(d0="2026-12-%02d" % d, mode="A", st="closed", ret=ret) for d in days]
+led4 = dict(orders=_L((2, 3, 4), -1.0), start="2026-12-01")
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_P55)})
+m.update_brake(led4, D(2026, 12, 4))
+check("第一次：累積起點＝目前機制檔更新日", led4["brake_pol"]["多頭"]["since"] == "2026-12-01" and "多頭" not in led4["pause"])
+m.STRAT = dict(updated="2026-12-05", policy={"多頭": dict(_P55)})   # 週六重寫同一組參數
+led4["orders"] += _L((7, 8, 9), -1.0)
+m.update_brake(led4, D(2026, 12, 9))
+check("週六只重寫同一組參數 → 起點不變，週六前後的 6 筆一起算 → 暫停（改前會歸零、只剩 3 筆不判斷）",
+      led4["brake_pol"]["多頭"]["since"] == "2026-12-01" and "多頭" in led4["pause"])
+led5 = dict(orders=_L((2, 3, 4), -1.0), start="2026-12-01")
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_P55)})
+m.update_brake(led5, D(2026, 12, 4))
+m.STRAT = dict(updated="2026-12-05", policy={"多頭": dict(_P55, tp=0.06)})   # 週六真的換了參數
+led5["orders"] += _L((7, 8, 9), -1.0)
+m.update_brake(led5, D(2026, 12, 9))
+check("週六真的換了參數 → 起點改成更新日，舊參數的單不算（新機制只有 3 筆，不判斷）",
+      led5["brake_pol"]["多頭"]["since"] == "2026-12-05" and "多頭" not in led5["pause"])
+led5["orders"] += _L((10, 11, 14), -1.0)
+m.update_brake(led5, D(2026, 12, 14))
+check("換參數後新機制累積滿 6 筆都虧 → 暫停", "多頭" in led5["pause"])
+check("震盪的起點分開記（多頭換參數不影響震盪）", led5["brake_pol"]["震盪"]["since"] == "2026-12-01")
 _s0 = m.STRAT; m.STRAT = dict(updated="2026-12-16", period=["2025-12-18", "2026-12-15"], policy={"多頭": dict(_P55)}, stats={})
 m.PAUSE.clear(); m.PAUSE.update({"多頭": dict(since="2026-12-24", why="最近 6 筆勝 2 筆、累計 -7.0%", policy=dict(_P55))})
 _card = m.strategy_html({"state": "多頭"})

@@ -1114,10 +1114,10 @@ def render(title, M, evals, extra_note="", mode="daily"):
             first_buy = h(e["buy"][0]) if e["buy"] else ""
             P.append("<div class='sc'><div class='hd'><span><b style='font-size:17px'>%s %s</b></span><span class='score'>%d 分</span></div>"
                      "<div class='px'>收盤 <b>%s</b>　%s</div><div>%s</div>"
-                     "<div class='buy'>%s%s</div><details><summary>完整判斷</summary>%s</details></div>" % (
+                     "<div class='buy'>%s%s</div>%s<details><summary>完整判斷</summary>%s</details></div>" % (
                 h(e["code"]), h(e["name"]), e["score"], fmt(I["c"]), pct_html(I["pct"]), key_txt,
                 ("<b>明天買點：</b>" + first_buy) if first_buy else "",
-                ("<br><span class='small'>%s</span>" % h(e["stop"][0])) if e["verdict"] != "避開" and e["stop"] else "", detail_html(e)))
+                ("<br><span class='small'>%s</span>" % h(e["stop"][0])) if e["verdict"] != "避開" and e["stop"] else "", ey_html(e.get("eys")), detail_html(e)))
         P.append("</div>")
         if fold:
             P.append("</details>")
@@ -1983,7 +1983,8 @@ def mark_reduce(evals, M):
 
 def eval_to_dict(e):
     I = e["I"]
-    return dict(code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2),
+    ex_ = dict(ey=e["eys"]) if "eys" in e else {}     # 盈餘殖利率利差（只顯示）
+    return dict(ex_, code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2),
                 r=["+%d %s" % (p, t) for p, t in e["reasons"]], w=e["warns"], x=e["excl"],
                 b=e["buy"], st=e["stop"], tk=e["take"],
                 h20=max([b["h"] for b in BARS.get(e["code"], [])[-20:]] or [I["h"]]), ld=bool(I["limit_down"]), luo=bool(I["lu_opened"]),
@@ -2405,6 +2406,64 @@ def fetch_fundamentals():
             log("基本面 %s：%d 檔" % (u.split("/")[-1], n))
     return F
 
+# ---------------------------------------------------------------- 盈餘殖利率利差（只顯示，不影響評分或濾網）
+US10Y_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX"
+
+def fetch_us10y():
+    """美國 10 年期公債殖利率（%）；抓不到回傳 None，不讓選股流程失敗"""
+    try:
+        j = http_json(US10Y_URL, tries=2, timeout=20)
+        v = num(j["chart"]["result"][0]["meta"].get("regularMarketPrice"))
+        return v if v and 0 < v < 30 else None
+    except Exception as e:
+        log("⚠ 美債 10 年殖利率讀取失敗：%s" % str(e)[:60]); return None
+
+def ey_info(pe_row, y10, pe=None):
+    """盈餘殖利率 = 100 ÷ 本益比；利差 = 盈餘殖利率 − 美債 10 年；sp1 = 利率 +1% 後。
+    本益比空白或 0（近四季虧損）→ loss=True，算作負的。沒有本益比資料 → None"""
+    if pe is None:
+        if pe_row is None:
+            return None
+        pe = pe_row.get("pe")
+    if not pe or pe <= 0:
+        return dict(pe=None, ey=None, sp=None, sp1=None, loss=True)
+    ey = 100.0 / pe
+    sp = round(ey - y10, 2) if y10 is not None else None
+    return dict(pe=round(pe, 2), ey=round(ey, 2), sp=sp, sp1=round(sp - 1, 2) if sp is not None else None, loss=False)
+
+def ey_neg(x, k="sp"):
+    """負的（虧損也算負的）；資料不足回傳 None"""
+    if not x:
+        return None
+    if x.get("loss"):
+        return True
+    return None if x.get(k) is None else x[k] < 0
+
+def ey_html(x):
+    if not x:
+        return ""
+    red = "color:#d0021b"
+    if x.get("loss"):
+        return "<div class='small'>盈餘殖利率利差：<b style='%s'>虧損</b></div>" % red
+    if x.get("sp") is None:
+        return "<div class='small'>盈餘殖利率 %.2f%%｜利差：美債資料缺（留空）</div>" % x["ey"]
+    f = lambda v: "<b style='%s'>%+.2f%%</b>" % (red if v < 0 else "", v)
+    return "<div class='small'>盈餘殖利率利差 %s（盈餘殖利率 %.2f%%）｜利率+1%% 後 %s</div>" % (f(x["sp"]), x["ey"], f(x["sp1"]))
+
+def ey_summary_html(y10, evals):
+    g = [e for e in evals if e["verdict"] == "觀察"]
+    xs = [e.get("eys") for e in g]
+    n0 = sum(1 for x in xs if ey_neg(x) is True); n1 = sum(1 for x in xs if ey_neg(x, "sp1") is True)
+    nd = sum(1 for x in xs if ey_neg(x) is None)
+    if y10 is None:
+        head = "今天抓不到美債 10 年殖利率（利差欄位留空，只標出虧損股）"
+    else:
+        head = "今天美債 10 年 %.2f%%" % y10
+    tail = "（%d 檔沒有本益比資料）" % nd if nd else ""
+    return ("<div class='card' id='eys'>%s，觀察名單中負的 %d/%d、利率+1%% 後 %d/%d%s"
+            "<div class='small'>盈餘殖利率利差 = 100 ÷ 本益比（過去四季）− 美債 10 年殖利率；虧損算負的。只供參考，不影響評分和濾網。</div></div>" % (
+                head, n0, len(g), n1, len(g), tail))
+
 def load_rev_hist():
     try:
         with open(REV_HIST_PATH, encoding="utf-8") as f:
@@ -2486,11 +2545,11 @@ def long_html(longs, nchk, F):
                  "<div><b>%s %s</b> <span class='small'>%s</span><span style='float:right'><b>%d</b> 分</span></div>"
                  "<div>收盤 %s（離季線 %+.0f%%%s）｜本益比 <b>%.1f</b>%s → %s</div>"
                  "<div>營收年增：當月 %+.0f%%、今年累計 <b>%+.0f%%</b>%s</div>"
-                 "<div class='small'>毛利率 %.0f%%、營益率 %.0f%%（%s 累計）｜18 倍價 %s、22 倍價 %s</div></div>" % (
+                 "<div class='small'>毛利率 %.0f%%、營益率 %.0f%%（%s 累計）｜18 倍價 %s、22 倍價 %s</div>%s</div>" % (
                      1 if x["elec"] else 0, h(x["code"]), h(x["name"]), h(x["ind"]), x["score"],
                      fmt(x["c"]), x["over60"], "" if x["up240"] else "，在年線下", x["pe"], "*" if x["pe_est"] else "", band,
                      x["yoy"], x["cum"], ("（連 %d 個月年增）" % x["stk"]) if x["stk"] >= 2 else "",
-                     x["gm"], x["om"], h(x["q"]), fmt(x["p18"]), fmt(x["p22"])))
+                     x["gm"], x["om"], h(x["q"]), fmt(x["p18"]), fmt(x["p22"]), ey_html(x.get("eys"))))
     P.append("<div class='grid'>" + "".join(card(x) for x in longs) + "</div>")
     if cyc:
         P.append("<details><summary>另列：記憶體股 %d 檔（景氣循環，不放主名單）</summary><p class='small'>記憶體景氣好的時候營收暴增、本益比看起來很低，"
@@ -2718,7 +2777,17 @@ def run_site(outdir, workers=4):
     for e in daily:
         if e.get("pre_out"): log("  初選外：%s %s %s %d分｜%s" % (e["code"], e["name"], e["verdict"], e["score"], e["pre_out"]))
     mark_reduce(daily, M)
+    # 盈餘殖利率利差（只顯示，不影響評分或濾網）：本益比來自 fetch_fundamentals 的 BWIBBU／櫃買本益比
+    y10 = fetch_us10y()
+    try:
+        Fpe = f_fund.result()["pe"]
+    except Exception:
+        Fpe = {}
+    for e in evals:
+        e["eys"] = ey_info(Fpe.get(e["code"]), y10) if Fpe else None
+    log("盈餘殖利率利差：美債 10 年 %s、本益比資料 %d 檔" % (("%.2f%%" % y10) if y10 is not None else "抓不到", len(Fpe)))
     page = render("小誠誠短線選股模型 每日清單 %s" % d, M, daily)
+    page = page.replace("<!--NAV-->", "<!--NAV-->" + ey_summary_html(y10, daily), 1)
     page = page.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-title" content="小誠誠短線選股模型"><meta name="application-name" content="小誠誠短線選股模型">')
     keep_pages_files(outdir, ["intraday.html", "intraday.json", "live.json"])
     # 處置股公告每日存檔（累積歷史，供日後回測）
@@ -2840,6 +2909,8 @@ def run_site(outdir, workers=4):
         with open(os.path.join(outdir, "revenue_hist.json"), "w", encoding="utf-8") as f:
             json.dump(hist, f, ensure_ascii=False, separators=(",", ":"))
         longs, nchk = long_screen(evals, F, hist)
+        for x in longs:
+            x["eys"] = ey_info(F["pe"].get(x["code"]), y10, pe=x.get("pe"))
         lhtml = long_html(longs, nchk, F)
         log("長線觀察名單：檢查 %d 檔、入選 %d 檔：%s" % (nchk, len(longs), "、".join("%s %s" % (x["code"], x["name"]) for x in longs[:10])))
     except Exception as ex:
@@ -2851,7 +2922,7 @@ def run_site(outdir, workers=4):
     with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "data.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=d, market=dict(state=M.get("state"), advice=M.get("advice")),
+        json.dump(dict(date=d, us10y=y10, market=dict(state=M.get("state"), advice=M.get("advice")),
                        core=dict(p=CORE_STATE.get("p"), m200=CORE_STATE.get("m200")),   # 0050 收盤與 200 日線（給「我的投資組合」的核心部位用）
                        etf={c: [x.get("name") or c, x["c"], round(x["pct"], 2) if x.get("pct") is not None else None] for c, x in snap.items() if c.startswith("00") and x.get("c")},
                        long=longs, stocks=[eval_to_dict(e) for e in evals]), f, ensure_ascii=False, separators=(",", ":"))

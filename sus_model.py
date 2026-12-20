@@ -246,14 +246,18 @@ def fetch_disposal():
             log("⚠ 處置股抓取失敗（%s）：%s" % (mk, e))
     return out
 
-def _yahoo(sym, rng, itv):
+def _yahoo(sym, rng, itv, adj=False):
+    """adj=True：另外附 ac＝還原收盤（含配息、分割；Yahoo adjclose）。兩天 ac 的比值＝這段期間含息報酬，
+    只含兩天之間（含後一天）除息的配息：之後才除息的配息會把兩天同比例調整、比值不變，所以不會提前算進去"""
     last = None
+    url = YAHOO.replace("includeAdjustedClose=false", "includeAdjustedClose=true") if adj else YAHOO
     for h in (1, 2):
         try:
-            j = http_json(YAHOO.format(h=h, sym=sym, rng=rng, itv=itv), tries=2)
+            j = http_json(url.format(h=h, sym=sym, rng=rng, itv=itv), tries=2)
             res = j["chart"]["result"][0]
             ts = res.get("timestamp") or []
             q = res["indicators"]["quote"][0]
+            ac = (((res.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []) if adj else []
             bars = []
             for i, t in enumerate(ts):
                 o, hi, lo, c, v = q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
@@ -261,6 +265,8 @@ def _yahoo(sym, rng, itv):
                     continue
                 d = datetime.datetime.fromtimestamp(t, tz=datetime.timezone(datetime.timedelta(hours=8))).date()
                 bars.append(dict(d=d, o=o if o is not None else c, h=hi, l=lo, c=c, v=v or 0))
+                if adj and i < len(ac) and ac[i]:
+                    bars[-1]["ac"] = ac[i]
             return bars, res.get("meta", {})
         except Exception as e:
             last = e
@@ -510,11 +516,11 @@ def indicators(bars, ath_prior):
     return I
 
 # ---------------------------------------------------------------- 大盤
-def daily_upto(sym, mis_q, sd, label, rng="1y"):
-    """Yahoo 日K，只取到 sd（清單的行情日期）為止。
+def daily_upto(sym, mis_q, sd, label, rng="1y", adj=False):
+    """Yahoo 日K，只取到 sd（清單的行情日期）為止。adj=True 時每根附 ac（還原收盤，含配息），見 _yahoo。
     盤中時 Yahoo 常常「多一根今天的盤中K、又缺前一個交易日那根」（12/16 實測：…12/14、12/16），
     缺 sd 那根時用證交所即時行情補：資料日 = sd 用成交價 z；資料日已是下一個交易日就用它的昨收 y（= sd 收盤）。"""
-    bars, _ = _yahoo(sym, rng, "1d")
+    bars, _ = _yahoo(sym, rng, "1d", adj=True) if adj else _yahoo(sym, rng, "1d")
     if not sd:
         return bars
     bars = [b for b in bars if b["d"] <= sd]
@@ -527,6 +533,8 @@ def daily_upto(sym, mis_q, sd, label, rng="1y"):
             if px:
                 log("%s：Yahoo 只到 %s，已用證交所即時行情補上 %s 的 %s" % (label, bars[-1]["d"], sd, fmt(px)))
                 bars.append(dict(d=sd, o=px, h=px, l=px, c=px, v=0))
+                if adj and bars[-2].get("ac"):   # 補的這根沒有還原價：沿用前一天的還原比例（假設這天沒除息；隔天 Yahoo 有資料就會更正）
+                    bars[-1]["ac"] = px * bars[-2]["ac"] / bars[-2]["c"]
             else:
                 log("⚠ %s：Yahoo 只到 %s，證交所即時行情也補不到 %s" % (label, bars[-1]["d"], sd))
         except Exception as e:
@@ -1289,6 +1297,20 @@ def trade_cost(amount=None):
     fee = max(FEE_MIN, amount * FEE_RATE)
     return 2 * fee / amount + TAX + 2 * SLIP
 
+SHORT_BORROW = 0.0008     # 融券借券費（賣出金額的 0.08%）
+
+def swing_cost():
+    """C 波段組來回成本：手續費＋證交稅（COST）＋兩邊滑價（和 A 組同一個 SLIP）"""
+    return COST + 2 * SLIP
+
+def short_cost():
+    """S 做空組來回成本：COST_SHORT（手續費兩邊＋證交稅＋借券費 0.08%）＋兩邊滑價（和 A 組同一個 SLIP）"""
+    return COST_SHORT + 2 * SLIP
+
+def etf_tr(x):
+    """0050 含息價：有還原收盤 ac 就用（含配息），沒有退回收盤 c（未含配息）"""
+    return x.get("ac") or x["c"]
+
 def pos_amount(state_or_mode):
     """每筆部位金額：震盪（AR）一半，其他用多頭的金額"""
     return SAT_POS["震盪"] if state_or_mode in ("震盪", "AR") else SAT_POS["多頭"]
@@ -1462,6 +1484,13 @@ def update_paper(evals, sdate, state=None, turn_on=False):
     except Exception as ex:
         log("模擬單：今天沒有尾盤版資料（%s）" % str(ex)[:60])
     for o in led["orders"]:
+        # C／S 已結算的單用現行成本重算（2026-12-20 起補扣滑價；買賣價不變，只改扣的成本，重算多次結果一樣）
+        if o["st"] == "closed" and o.get("buy") and o.get("sell"):
+            if o.get("mode") == "C":
+                o["ret"] = round((o["sell"] / o["buy"] - 1 - swing_cost()) * 100, 2)
+            elif o.get("mode") == "S":
+                o["ret"] = round((1 - o["buy"] / o["sell"] - short_cost()) * 100, 2)
+    for o in led["orders"]:
         if o["st"] in ("closed", "unfilled"):
             continue
         bars = BARS.get(o["code"])
@@ -1503,7 +1532,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
                 cover, how = tp, "盤中 -%d%% 回補" % round(PAPER_TP * 100)
             else:
                 cover, how = bk["c"], "收盤回補"
-            o.update(buy=cover, how=how, d2=str(bk["d"]), st="closed", ret=round((1 - cover / entry - COST_SHORT) * 100, 2))
+            o.update(buy=cover, how=how, d2=str(bk["d"]), st="closed", ret=round((1 - cover / entry - short_cost()) * 100, 2))
             continue
         if o["st"] == "filled" and o.get("mode") == "C":
             k1 = next((k for k, b in enumerate(bars) if b["d"] == b1["d"]), None)
@@ -1511,7 +1540,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
                 continue
             b2 = bars[k1 + 20]
             o["sell"] = b2["o"]; o["how"] = "持有 20 天換股"; o["d2"] = str(b2["d"]); o["st"] = "closed"
-            o["ret"] = round((o["sell"] / o["buy"] - 1 - COST) * 100, 2)
+            o["ret"] = round((o["sell"] / o["buy"] - 1 - swing_cost()) * 100, 2)
             continue
         if o["st"] == "filled":
             b2 = next_bar(bars, b1["d"]); stuck = False
@@ -1614,12 +1643,14 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         led[key] = dict(n=len(cl_), win=sum(1 for o in cl_ if o["ret"] > 0), avg=(sum(o["ret"] for o in cl_) / len(cl_)) if cl_ else 0.0)
     # 0050 同期對照（從帳本開始日收盤到今天收盤）
     try:
-        eb = daily_upto("0050.TW", "tse_0050.tw", today, "0050")  # 盤中延遲重跑前一天清單時，不要用到今天的盤中價
+        eb = daily_upto("0050.TW", "tse_0050.tw", today, "0050", adj=True)  # 盤中延遲重跑前一天清單時，不要用到今天的盤中價
         st0 = datetime.date.fromisoformat(str(led.get("start")))
         b0 = next((b for b in eb if b["d"] >= st0), None)
         if b0:
-            led["etf"] = dict(start=str(b0["d"]), p0=b0["c"], p1=eb[-1]["c"], d1=str(eb[-1]["d"]), ret=round((eb[-1]["c"] / b0["c"] - 1) * 100, 2))
-            log("0050 同期：%s → %s %+.2f%%" % (b0["d"], eb[-1]["d"], led["etf"]["ret"]))
+            div = bool(b0.get("ac") and eb[-1].get("ac"))
+            led["etf"] = dict(start=str(b0["d"]), p0=b0["c"], p1=eb[-1]["c"], d1=str(eb[-1]["d"]), div=div,
+                              ret=round(((eb[-1]["ac"] / b0["ac"]) if div else (eb[-1]["c"] / b0["c"])) * 100 - 100, 2))
+            log("0050 同期：%s → %s %+.2f%%（%s）" % (b0["d"], eb[-1]["d"], led["etf"]["ret"], "含配息" if div else "⚠ 抓不到還原價，未含配息"))
     except Exception as ex:
         log("⚠ 0050 對照失敗：%s" % str(ex)[:60])
     for k, S in (("尾盤版A", led["summaryA"]), ("震盪減量AR", led["summaryAR"]), ("收盤後B", led["summary"]), ("波段C", led["summaryC"]), ("做空S", led["summaryS"]), ("轉多預警T", led["summaryT"])):
@@ -1664,7 +1695,8 @@ def paper_html(led):
     P.append("</div>")
     E = led.get("etf")
     if E:
-        P.append("<p><b>對照 0050</b>：同期間（%s 到 %s）買進持有 0050 是 %s。上面的「累積」長期跑輸 0050，就不如直接買 0050。</p>" % (h(E["start"]), h(E["d1"]), pct_html(E["ret"])))
+        P.append("<p><b>對照 0050</b>：同期間（%s 到 %s）買進持有 0050 是 %s（%s）。上面的「累積」長期跑輸 0050，就不如直接買 0050。</p>" % (
+            h(E["start"]), h(E["d1"]), pct_html(E["ret"]), "含配息" if E.get("div") else "未含配息"))
     P.append("<details><summary>各組怎麼算、鎖死單分開統計</summary>")
     P.append("<p><b>B 收盤後版</b>規則：每天的「買進候選」%s，第二天漲到停利價就賣（最高價要超過停利價一檔才算賣到），沒漲到就收盤賣（隔日沖）。"
              "報酬已扣手續費（每筆最低 %d 元）、證交稅和每邊 %.1f%% 滑價：每筆 %s 元約 %.2f%%、%s 元約 %.2f%%（12/17 以前結算的單只扣 0.585%%）。</p>" % (
@@ -1694,16 +1726,16 @@ def paper_html(led):
     else:
         P.append("<p>還沒有結算的模擬單，明天起開始累積。</p>")
     SC = led.get("summaryC", {})
-    P.append("<p><b>C 波段試跑（動能輪動）</b>：每 20 個交易日換股一次，挑 60 日漲幅最大、站在季線上的 10 檔，隔天開盤買、抱 20 天。回測多頭時每期約 +7.6%、震盪時約 -6.4%，樣本少，試跑觀察用。</p>")
+    P.append("<p><b>C 波段試跑（動能輪動）</b>：每 20 個交易日換股一次，挑 60 日漲幅最大、站在季線上的 10 檔，隔天開盤買、抱 20 天。回測多頭時每期約 +7.6%%、震盪時約 -6.4%%，樣本少，試跑觀察用。模擬單報酬扣手續費、證交稅和每邊 %.1f%% 滑價（來回約 %.2f%%）。</p>" % (SLIP * 100, swing_cost() * 100))
     if SC.get("n"):
         P.append("<div class='mk'><div>C 已結算<br><span class='big'>%d 筆</span></div><div>C 勝率<br><span class='big'>%.0f%%</span></div><div>C 平均每筆<br><span class='big'>%s</span></div></div>" % (
             SC["n"], SC["win"] * 100 / SC["n"], pct_html(SC["avg"])))
     else:
         P.append("<p class='small'>C 還沒有結算（每輪要 20 個交易日）。</p>")
     SS = led.get("summaryS") or {}
-    P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本約 0.67%%。"
+    P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本（手續費、證交稅、借券費 %.2f%%）和每邊 %.1f%% 滑價，合計約 %.2f%%。"
              "回測 240 天的空頭日：勝率 72%%、平均每筆 +2.9%%、隔天軋空（漲停）6%%；但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>" % (
-        round(PAPER_TP * 100), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
+        round(PAPER_TP * 100), SHORT_BORROW * 100, SLIP * 100, short_cost() * 100, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
     ST = led.get("summaryT") or {}
     P.append("<p><b>T 轉多預警試跑</b>（12/16 起）：「轉多預警」成立（融資比一年高點少 15%%＋指數站回月線）但模型還不是多頭時，照多頭的分數門檻和濾網挑收漲停股，收盤買、隔天照多頭停利賣，每天最多 %d 檔。用來驗證提早轉多對選股有沒有幫助。%s</p>" % (
         SAT_MAXN, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (ST["n"], ST["win"] * 100 / ST["n"], ST["avg"], ST["tot"])) if ST.get("n") else "還沒有結算的單（要等預警成立）。"))
@@ -1783,7 +1815,8 @@ def sb_stats(rows):
                 small=n < SB_MIN_N, first=min(o["d0"] for o in rows) if n else None, last=max(str(o.get("d2") or o["d0"]) for o in rows) if n else None)
 
 def sb_etf(bars, d_from, d_to):
-    """同期 0050：d_from 收盤（沒有那天就用之前最近一天）買進持有到 d_to 收盤；最大回落用每天收盤算。只用 d_to 以前的收盤（未含配息）"""
+    """同期 0050：d_from 收盤（沒有那天就用之前最近一天）買進持有到 d_to 收盤；最大回落用每天收盤算。只用 d_to 以前的收盤。
+    含配息：每根有 ac（還原收盤）就用 ac 算，配息在除息日當天才加回（兩天 ac 的比值不受之後的配息影響）；整段都有 ac 才算含息，否則全部用收盤（div=False）"""
     if not bars or not d_from or not d_to:
         return None
     a, b = _sb_d(d_from), _sb_d(d_to)
@@ -1792,10 +1825,12 @@ def sb_etf(bars, d_from, d_to):
     if not base:
         return None
     seq = [base[-1]] + [x for x in win if x["d"] > a]
-    peak, mdd = seq[0]["c"], 0.0
-    for x in seq:
-        peak = max(peak, x["c"]); mdd = max(mdd, (1 - x["c"] / peak) * 100)
-    return dict(start=str(seq[0]["d"]), end=str(seq[-1]["d"]), ret=round((seq[-1]["c"] / seq[0]["c"] - 1) * 100, 2), mdd=round(mdd, 2))
+    div = all(x.get("ac") for x in seq)
+    px = [x["ac"] if div else x["c"] for x in seq]
+    peak, mdd = px[0], 0.0
+    for p_ in px:
+        peak = max(peak, p_); mdd = max(mdd, (1 - p_ / peak) * 100)
+    return dict(start=str(seq[0]["d"]), end=str(seq[-1]["d"]), ret=round((px[-1] / px[0] - 1) * 100, 2), mdd=round(mdd, 2), div=div)
 
 def sb_compare(act, exp):
     """實際 vs 回測預期。樣本不足不判斷；n≥20 時，預期勝率落在實際勝率的 Wilson 95% 區間外、
@@ -1905,8 +1940,8 @@ def build_scoreboard(led, strat, bt, etf_bars, now=None):
                 etf_all=sb_etf(etf_bars, (led or {}).get("start"), asof), groups=groups, gate=gate, weak=weak, forward=fw,
                 strat_updated=(strat or {}).get("updated"), strat_period=(strat or {}).get("period"),
                 note="勝率附 Wilson 95%% 區間；不足 %d 筆標「樣本不足」、不判斷失準。累積與最大回落：依賣出日排序、同一天結算的平分資金、逐日複利，"
-                     "進行中的單不算（例如一字跌停順延中的虧損要等結算才會出現）；模型回落只在有結算的日子取點，0050 用每天收盤，模型的回落會相對偏小。同期 0050 從該組第一筆選出日收盤買進持有到 %s 收盤（未含配息）。尾盤 A／AR／T 主數字只算確定買得到的"
-                     "（收盤沒鎖漲停、你也沒記沒成交；收盤鎖漲停但你記了有成交的另外列，真實下單請買到沒買到都記）；假設鎖漲停也買得到的只當參考。" % (SB_MIN_N, asof))
+                     "進行中的單不算（例如一字跌停順延中的虧損要等結算才會出現）；模型回落只在有結算的日子取點，0050 用每天收盤，模型的回落會相對偏小。同期 0050 從該組第一筆選出日收盤買進持有到 %s 收盤（含配息：用還原收盤，除息日當天才把配息加回；抓不到還原價時退回收盤價並標「未含配息」）。C 波段組扣手續費、證交稅和每邊 %.1f%% 滑價；S 做空組另扣借券費 %.2f%%。尾盤 A／AR／T 主數字只算確定買得到的"
+                     "（收盤沒鎖漲停、你也沒記沒成交；收盤鎖漲停但你記了有成交的另外列，真實下單請買到沒買到都記）；假設鎖漲停也買得到的只當參考。" % (SB_MIN_N, asof, SLIP * 100, SHORT_BORROW * 100))
 
 def _sb_pct(x, sign=True):
     return "—" if x is None else (pct_html(x) if sign else "%.1f%%" % x)
@@ -2863,7 +2898,7 @@ def run_site(outdir, workers=4):
     if led.get("orders") is not None:
         try:
             try:
-                eb_sb = daily_upto("0050.TW", "tse_0050.tw", sdate, "0050", "2y")   # 只到清單日期
+                eb_sb = daily_upto("0050.TW", "tse_0050.tw", sdate, "0050", "2y", adj=True)   # 只到清單日期；附還原收盤（含配息）
             except Exception as ex:
                 log("⚠ 計分板：0050 日K抓不到（%s），0050 欄位留空" % str(ex)[:60]); eb_sb = []
             SB = build_scoreboard(led, STRAT, load_bt(), eb_sb)

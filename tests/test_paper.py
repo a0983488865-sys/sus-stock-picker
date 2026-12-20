@@ -20,7 +20,7 @@ def fake_net(ledger, intraday, etf=None):
         if url.endswith("paper.json"): return copy.deepcopy(ledger)
         if url.endswith("intraday.json"): return copy.deepcopy(intraday)
         raise RuntimeError("offline")
-    def yahoo(sym, rng, itv):
+    def yahoo(sym, rng, itv, adj=False):
         if etf is None: raise RuntimeError("offline")
         return etf, {}
     m.http_json = http_json; m._yahoo = yahoo
@@ -105,7 +105,7 @@ check("產業分類第二次讀本月快取", m.fetch_industry() == first and le
 
 # 8) Yahoo 盤中缺前一個交易日（…12/14、12/16 盤中）：清單日期 12/15 要用證交所即時行情的昨收補上
 yb = [bar(D(2026, 12, 11), 1, 1, 1, 37500.0), bar(D(2026, 12, 14), 1, 1, 1, 37028.2), bar(D(2026, 12, 16), 1, 1, 1, 36500.0)]
-m._yahoo = lambda sym, rng, itv: ([dict(b) for b in yb], {})
+m._yahoo = lambda sym, rng, itv, adj=False: ([dict(b) for b in yb], {})
 m.http_json = lambda url, tries=3, wait=1.0: dict(msgArray=[dict(d="20261216", z="36500.0", y="36102.1")])
 b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 15), "加權指數")
 check("缺 12/15 時用即時行情昨收補上", b_[-1]["d"] == D(2026, 12, 15) and b_[-1]["c"] == 36102.1 and len(b_) == 3)
@@ -155,7 +155,7 @@ fake_net(new_ledger(so), dict(date="2026-12-16", picks=[], picks_r=[]))
 led = m.update_paper([], D(2026, 12, 16), "空頭")
 o = next(o for o in led["orders"] if o["mode"] == "S")
 tp = m.round_up_tick(90 * 0.94)
-check("隔天盤中跌到 -6%% 在 %s 回補" % tp, o["st"] == "closed" and o["buy"] == tp and abs(o["ret"] - round((1 - tp / 90 - m.COST_SHORT) * 100, 2)) < 1e-9)
+check("隔天盤中跌到 -6%% 在 %s 回補" % tp, o["st"] == "closed" and o["buy"] == tp and abs(o["ret"] - round((1 - tp / 90 - m.COST_SHORT - 2 * m.SLIP) * 100, 2)) < 1e-9)
 m.BARS["8888"] = [dict(b) for b in sb] + [bar(D(2026, 12, 16), 99, 99, 99, 99.0), bar(D(2026, 12, 17), 100, 104, 95, 97.0)]
 fake_net(new_ledger([dict(so[0])]), dict(date="2026-12-17", picks=[], picks_r=[]))
 led = m.update_paper([], D(2026, 12, 17), "空頭")
@@ -749,6 +749,45 @@ for _t in ("tools/turn_analyze.py", "tools/core_analyze.py"):
     _src = open(os.path.join(HERE, "..", _t), encoding="utf-8").read()
     check("研究程式 %s 只用封存線以前的資料" % _t, "from holdout import" in _src and "HOLDOUT_FROM" in _src)
 m.load_strategy = lambda: {}
+
+# 計分板口徑修正（2026-12-20）：0050 含息、C／S 扣滑價
+# (a) 同期 0050 用還原收盤 ac：除息日當天才加回配息；之後才除息的配息不影響（兩天同比例調整）
+_ex = D(2026, 12, 14)
+etf_div = [dict(bar(D(2026, 12, 9), 100, 100, 100, 100.0), ac=97.0), dict(bar(D(2026, 12, 11), 100, 100, 100, 100.0), ac=97.0),
+           dict(bar(_ex, 97, 97, 97, 97.0), ac=97.0),          # 12/14 除息 3 元：收盤掉 3 元，還原價不變（含息報酬 0）
+           dict(bar(D(2026, 12, 15), 98, 98, 98, 98.0), ac=98.0)]
+E1 = m.sb_etf(etf_div, "2026-12-09", "2026-12-15")
+check("計分板 0050 含息：除息掉的 3 元加回（收盤 -2%，含息 +1.03%）", E1["div"] and E1["ret"] == round((98 / 97 - 1) * 100, 2) and E1["mdd"] == 0.0)
+E0 = m.sb_etf(etf_div, "2026-12-09", "2026-12-11")
+check("計分板 0050 含息：除息日以前的區間不會提前算進配息", E0["ret"] == 0.0)
+# 還原價是事後把之前的價格同比例往下調；只看到除息日前一天的資料（還沒除息）時，比值和用未來資料算出來的一樣
+_later = [dict(b, ac=b["ac"] * 0.9) for b in etf_div]   # 之後又有一次 10% 配息，之前的還原價全部 ×0.9
+check("計分板 0050 含息：之後才除息的配息不影響過去區間的報酬", m.sb_etf(_later, "2026-12-09", "2026-12-15")["ret"] == E1["ret"])
+check("計分板 0050：有一天沒有還原價就整段退回收盤（標未含配息）", m.sb_etf(etf_div[:3] + [bar(D(2026, 12, 15), 98, 98, 98, 98.0)], "2026-12-09", "2026-12-15")["div"] is False)
+check("計分板 說明寫含配息", "含配息" in SB["note"] and "未含配息）。尾盤" not in SB["note"])
+# (b) 每日 log 的「0050 同期」也用含息
+fake_net(new_ledger([]), dict(date="2026-12-15", picks=[], picks_r=[]), [dict(b) for b in etf_div])
+led = m.update_paper([], D(2026, 12, 15))
+check("模擬單 0050 同期也含息（和計分板同一個口徑）", led["etf"]["div"] and led["etf"]["ret"] == E1["ret"])
+# (c) daily_upto 用證交所補的那根沿用前一天還原比例
+_yb = [dict(etf_div[0]), dict(etf_div[1])]
+m._yahoo = lambda sym, rng, itv, adj=False: ([dict(b) for b in _yb], {})
+m.http_json = lambda url, tries=3, wait=1.0: {"msgArray": [{"d": "1151214", "z": "99", "y": "100"}]}
+_b = m.daily_upto("0050.TW", "tse_0050.tw", _ex, "0050", adj=True)
+check("0050 補的那根沿用前一天還原比例", _b[-1]["d"] == _ex and abs(_b[-1]["ac"] - 99 * 97 / 100) < 1e-9)
+# (d) C、S 扣滑價：新結算和已結算的單都用同一個成本
+check("C 組成本＝COST＋兩邊滑價", abs(m.swing_cost() - (m.COST + 2 * m.SLIP)) < 1e-12)
+check("S 組成本＝融券成本（含借券費）＋兩邊滑價", abs(m.short_cost() - (m.COST_SHORT + 2 * m.SLIP)) < 1e-12 and m.COST_SHORT >= 2 * m.FEE_RATE + m.TAX + m.SHORT_BORROW - 1e-4)
+oc = dict(d0="2026-11-01", d1="2026-11-02", code="C1", name="C1", mode="C", st="closed", buy=100.0, sell=110.0, d2="2026-12-01", ret=9.42)
+os_ = dict(d0="2026-12-10", d1="2026-12-10", code="S1", name="S1", mode="S", st="closed", sell=100.0, buy=94.0, d2="2026-12-11", ret=5.33)
+fake_net(new_ledger([oc, os_]), dict(date="2026-12-15", picks=[], picks_r=[]))
+led = m.update_paper([], D(2026, 12, 15))
+_c = next(o for o in led["orders"] if o["code"] == "C1"); _s = next(o for o in led["orders"] if o["code"] == "S1")
+check("已結算的 C 單重算扣滑價（+10%% → %.2f%%）" % _c["ret"], _c["ret"] == round((110 / 100 - 1 - m.COST - 2 * m.SLIP) * 100, 2))
+check("已結算的 S 單重算扣滑價（+6%% → %.2f%%）" % _s["ret"], _s["ret"] == round((1 - 94 / 100 - m.COST_SHORT - 2 * m.SLIP) * 100, 2))
+fake_net(copy.deepcopy(led), dict(date="2026-12-15", picks=[], picks_r=[]))
+led2 = m.update_paper([], D(2026, 12, 15))
+check("重算多次結果一樣", next(o for o in led2["orders"] if o["code"] == "C1")["ret"] == _c["ret"])
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

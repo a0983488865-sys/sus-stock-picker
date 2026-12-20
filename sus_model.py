@@ -643,13 +643,40 @@ def load_strategy():
 
 STRAT = load_strategy()
 
-PAUSE = {}   # 緊急煞車：{狀態: {since, why}}，存在模擬單帳本 led["pause"]
+PAUSE = {}   # 緊急煞車：{狀態: {since, why, policy}}，存在模擬單帳本 led["pause"]；解除日記在 led["brake_reset"]
 
 BRAKE_N, BRAKE_MIN_WIN, BRAKE_MAX_LOSS = 6, 3, -6.0   # 最近 6 筆勝不到 3 筆、或累計虧超過 6% → 暫停
+# 解除條件（2026-12-17 起不再依賴每週優化「寫入」新參數；原本 OPT_WRITE_PAUSED 期間煞車永遠不會解除）：
+#   1) 暫停滿 BRAKE_COOL 個交易日（約一週，對應原本「等每週六重新檢討」的節奏）；或
+#   2) 暫停之後每週優化真的換了這種盤的參數（新機制重新開始；只是重寫同一組參數不算）。
+# 解除後只算解除日以後的單，要重新累積 BRAKE_N 筆才會再判斷，同一批虧損的單不會一解除就又觸發。
+# 原本「每週六寫入就解除」在週五觸發時等於沒暫停（週六就解除），固定冷卻 5 個交易日比較一致。
+BRAKE_COOL = 5
+
+def _pol_key(p):
+    p = dict(DEFAULT_POLICY, **(p if isinstance(p, dict) else {}))
+    return (bool(p.get("on")), p.get("min_score"), p.get("max_streak"), bool(p.get("need_high")), round(float(p.get("tp") or 0), 4))
+
+def brake_new_policy(state, pz):
+    """暫停之後，每週優化換了這種盤的參數嗎（換了 → 新機制重新開始，煞車解除）。
+    舊格式的暫停（沒記暫停時的參數）照舊規則：機制檔更新日期在暫停之後就算。"""
+    upd = str(STRAT.get("updated") or "")
+    if not pz or not upd or upd <= str(pz.get("since", "")):
+        return False
+    if "policy" not in pz:
+        return True
+    return _pol_key((STRAT.get("policy") or {}).get(state)) != _pol_key(pz.get("policy"))
+
+def trading_days_after(d0, d1):
+    """d0（不含）之後到 d1（含）有幾個交易日（平日扣掉證交所休市日；休市日沒載入時只扣週末）"""
+    d0 = datetime.date.fromisoformat(str(d0)[:10]); d1 = datetime.date.fromisoformat(str(d1)[:10])
+    return sum(1 for k in range(1, (d1 - d0).days + 1) if is_trading_day(d0 + datetime.timedelta(days=k)))
 
 def pause_active(state):
+    """緊急煞車中嗎：帳本有暫停紀錄、而且每週優化之後沒換這種盤的參數。
+    暫停滿 BRAKE_COOL 個交易日的解除由每天收盤後的 update_brake 執行（寫進帳本），盤中版讀帳本就會跟著恢復。"""
     pz = PAUSE.get(state)
-    return bool(pz) and str(pz.get("since", "")) >= str(STRAT.get("updated", ""))   # 每週優化換過參數就自動解除
+    return bool(pz) and not brake_new_policy(state, pz)
 
 def policy_tp(state):
     """這個大盤狀態本週的停利比例；空頭（或不明）時用多頭的（模擬單、盤中版、回測共用同一個來源）"""
@@ -694,19 +721,35 @@ def load_pause(outdir=None):
             log("⚠ 緊急煞車中：大盤%s暫停出手（%s 起，%s）" % (st, PAUSE[st].get("since"), PAUSE[st].get("why")))
 
 def update_brake(led, today):
-    """每天檢查：目前機制下，多頭（尾盤 A）／震盪（減量 AR）最近 BRAKE_N 筆已結算的單成績太差 → 暫停那種盤"""
+    """每天收盤後檢查：目前機制下，多頭（尾盤 A）／震盪（減量 AR）最近 BRAKE_N 筆已結算的單成績太差 → 暫停那種盤。
+    解除：暫停滿 BRAKE_COOL 個交易日，或每週優化換了這種盤的參數（見 BRAKE_COOL 的說明）；解除日記在 led["brake_reset"]，之後重新累積。"""
     pz = led.setdefault("pause", {})
+    rs = led.setdefault("brake_reset", {})
     since = str(STRAT.get("updated") or led.get("start") or "")
     for st, md in (("多頭", "A"), ("震盪", "AR")):
-        if st in pz and str(pz[st].get("since", "")) < since:
-            log("緊急煞車解除：大盤%s（每週優化已換參數）" % st); pz.pop(st)
-        cl = sorted([o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and o.get("real") is not False and o["d0"] >= since], key=lambda o: o["d0"])[-BRAKE_N:]
+        if st in pz:
+            why = None
+            if brake_new_policy(st, pz[st]):
+                # 換參數那一刻（機制檔更新日）盤中版就已恢復出手 → 新機制的單從更新日之後算，不從今天才算
+                why, rday = "每週優化換了這種盤的參數", str(STRAT.get("updated"))
+            else:
+                nd = trading_days_after(pz[st].get("since") or today, today)
+                if nd >= BRAKE_COOL:
+                    why, rday = "已暫停滿 %d 個交易日（%s 起），不必等每週優化寫入新參數" % (nd, pz[st].get("since")), str(today)
+            if why:
+                log("緊急煞車解除：大盤%s（%s）；之後的單重新累積 %d 筆才會再判斷" % (st, why, BRAKE_N))
+                pz.pop(st); rs[st] = rday
+        reset = str(rs.get(st) or "")
+        cl = sorted([o for o in led["orders"] if o.get("mode") == md and o["st"] == "closed" and o.get("real") is not False
+                     and o["d0"] >= since and o["d0"] > reset], key=lambda o: o["d0"])[-BRAKE_N:]
         if len(cl) < BRAKE_N or st in pz:
             continue
         w = sum(1 for o in cl if o["ret"] > 0); tot = sum(o["ret"] for o in cl)
         if w < BRAKE_MIN_WIN or tot < BRAKE_MAX_LOSS:
-            pz[st] = dict(since=str(today), why="最近 %d 筆勝 %d 筆、累計 %+.1f%%" % (len(cl), w, tot))
-            log("ALERT date=%s 緊急煞車：大盤%s的模擬單最近 %d 筆勝 %d 筆、累計 %+.1f%%，明天起這種盤暫停出手，等每週六重新優化" % (today, st, len(cl), w, tot))
+            pz[st] = dict(since=str(today), why="最近 %d 筆勝 %d 筆、累計 %+.1f%%" % (len(cl), w, tot),
+                          policy=dict(DEFAULT_POLICY, **((STRAT.get("policy") or {}).get(st) or {})))
+            log("ALERT date=%s 緊急煞車：大盤%s的模擬單最近 %d 筆勝 %d 筆、累計 %+.1f%%，明天起這種盤暫停出手，暫停滿 %d 個交易日（或每週優化換了這種盤的參數）自動恢復" % (
+                today, st, len(cl), w, tot, BRAKE_COOL))
 
 # ---------------------------------------------------------------- 規則判斷（核心）
 def evaluate(code, name, I, disp, M, today):
@@ -2218,7 +2261,7 @@ def strategy_html(M):
     st_now = M.get("state")
     P = ["<h2 id='strategy'>本週機制（每週六自動優化）</h2><div class='card'>"]
     if OPT_WRITE_PAUSED:
-        P.append("<p class='ex'><b>⏸ %s</b>。週六的優化照跑但不更新下面的參數；緊急煞車暫停的盤也要等恢復寫入或手動解除才會恢復。</p>" % html.escape(OPT_WRITE_PAUSED))
+        P.append("<p class='ex'><b>⏸ %s</b>。週六的優化照跑但不更新下面的參數；緊急煞車暫停滿 %d 個交易日會自動恢復（不必等寫入新參數）。</p>" % (html.escape(OPT_WRITE_PAUSED), BRAKE_COOL))
     if not STRAT:
         P.append("<p>還沒有自動優化的結果，先用固定規則：分數 45 分以上、今天收漲停、連續漲停不超過 3 根、隔天 +6%% 停利；多頭正常做、震盪減量、空頭不買。</p></div>")
         return "".join(P)
@@ -2227,11 +2270,11 @@ def strategy_html(M):
                  h(STRAT["period"][0]), h(STRAT["period"][1]), h(STRAT.get("valid_from", "")), h(STRAT.get("updated", ""))))
     for st in ("多頭", "震盪"):
         if pause_active(st):
-            P.append("<p class='ex'><b>⚠ 緊急煞車：大盤%s暫停出手</b>（%s 起，%s），等週六重新優化後自動恢復。</p>" % (st, h(str(PAUSE[st].get("since"))), h(PAUSE[st].get("why", ""))))
+            P.append("<p class='ex'><b>⚠ 緊急煞車：大盤%s暫停出手</b>（%s 起，%s），暫停滿 %d 個交易日（或每週優化換了這種盤的參數）自動恢復。</p>" % (st, h(str(PAUSE[st].get("since"))), h(PAUSE[st].get("why", "")), BRAKE_COOL))
     meta = STRAT.get("meta") or {}
     if meta.get("note"):
         P.append("<p class='small'>自我檢討：%s（目前驗證勝率門檻 %s%%）。</p>" % (h(meta["note"]), h(str(meta.get("min_vwin")))))
-    fw = [f for f in (STRAT.get("forward") or []) if f.get("n")][-6:]
+    fw = [f for f in forward_dedupe(STRAT.get("forward")) if f.get("n")][-6:]
     if fw:
         P.append("<p class='small'>上幾次機制的「預期 vs 之後真實」：%s</p>" % h("；".join("%s %s 預期 %s%% → 真實 %d 筆 %.0f%%" % (f["date"][5:], f["state"], f.get("expected"), f["n"], f["win"]) for f in fw)))
     for st in ("多頭", "震盪", "空頭"):
@@ -2791,6 +2834,7 @@ def run_site(outdir, workers=4):
     led = {}
     try:
         led = update_paper(evals, sdate, M.get("state"), turn_on=bool(TA.get("on")))
+        PAUSE.clear(); PAUSE.update(led.get("pause") or {})   # 網頁卡片顯示今天收盤後剛觸發或剛解除的緊急煞車（只影響顯示）
         with open(os.path.join(outdir, "paper.json"), "w", encoding="utf-8") as f:
             json.dump(led, f, ensure_ascii=False, separators=(",", ":"))
         ptxt = paper_html(led)
@@ -3582,6 +3626,21 @@ def opt_combos():
     keys = list(OPT_GRID)
     return [dict(zip(keys, v)) for v in itertools.product(*(OPT_GRID[k] for k in keys))]
 
+def forward_dedupe(fw, key=("date", "state")):
+    """檢討紀錄清理：同一天、同一個 key（例如同一種盤）只留最後（最新）一筆，順序照舊（同一天重跑每週優化會重複記）"""
+    seen = set(); out = []
+    for f in reversed(list(fw or [])):
+        k = tuple(f.get(x) for x in key)
+        if k in seen:
+            continue
+        seen.add(k); out.append(f)
+    return out[::-1]
+
+def forward_add(fw, rec, key=("date", "state")):
+    """加一筆檢討紀錄：同一天、同一個 key 的舊紀錄先拿掉（只留最新一筆）"""
+    k = tuple(rec.get(x) for x in key)
+    return [f for f in (fw or []) if tuple(f.get(x) for x in key) != k] + [rec]
+
 def optimize_strategy(samples, test_days, write=False, short_rows=None):
     """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
     排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
@@ -3605,11 +3664,14 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
         log("上次的機制不是用封存線 %s 以前的資料挑的 → 這次從書上的預設參數重新挑、門檻用預設" % HOLDOUT_FROM)
     now = str(tw_now().date())
     out = dict(updated=now, period=[str(test_days[0]), str(test_days[-1])], valid_from=str(cut), holdout_from=str(HOLDOUT_FROM), policy={}, stats={},
-               monthly={}, history=list(old.get("history") or [])[-30:], forward=list(old.get("forward") or [])[-40:])
+               monthly={}, history=forward_dedupe(old.get("history"))[-30:], forward=forward_dedupe(old.get("forward"))[-40:])
     # 1) 檢討上一次：上次選的參數，在上次更新之後的真實日子裡做得怎樣（這段資料當時還沒發生＝真正的樣本外）
     #    上次更新已經在封存期裡 → 之後的日子都在封存期，不檢討（封存期的成績只在驗收時打開）
+    #    同一天重跑：上次的參數今天才選、之後還沒有日子，不另記；同一天同一種盤只留最新一筆（forward_add）
     if old.get("updated") and is_sealed(old["updated"]):
         log("檢討：上次更新 %s 已在封存期（%s 以後），之後的成績留到驗收才看" % (old["updated"], HOLDOUT_FROM))
+    elif old.get("updated") and str(old["updated"]) >= now:
+        log("檢討：上次更新就是今天（%s，同一天重跑），之後還沒有日子可以檢討，不另記" % old["updated"])
     elif old.get("updated"):
         for st in ("多頭", "震盪"):
             P0 = (old.get("policy") or {}).get(st)
@@ -3618,7 +3680,7 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
             fw = [x for x in samples if x["state"] == st and str(x["d"]) > old["updated"]]
             r_ = _opt_stats(fw, dict(DEFAULT_POLICY, **P0))
             exp_ = (((old.get("stats") or {}).get(st) or {}).get("valid") or {}).get("win")
-            out["forward"].append(dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"]))
+            out["forward"] = forward_add(out["forward"], dict(date=now, state=st, since=old["updated"], expected=exp_, n=r_["n"], win=r_["win"], avg=r_["avg"]))
             log("檢討 %s：上次（%s）預期勝率 %s%%，之後真實 %d 筆、勝率 %.0f%%、平均 %+.2f%%" % (st, old["updated"], exp_, r_["n"], r_["win"], r_["avg"]))
     # 2) 依檢討結果調整這次挑參數的門檻（遞迴：門檻本身也從結果學習）。只用封存線以前做的檢討
     meta = meta_adjust(None if fresh else old.get("meta"), [] if fresh else [f for f in out["forward"] if not is_sealed(f.get("date") or "2000-01-01")])
@@ -3650,12 +3712,13 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
             mon.setdefault(str(x["d"])[:7], []).append(x)
         out["monthly"][st] = {m: _opt_stats(v, dict(chosen)) for m, v in sorted(mon.items())}
         if (old.get("policy") or {}).get(st) != chosen:
-            out["history"].append(dict(date=now, state=st, policy=chosen, why=why))
+            out["history"] = forward_add(out["history"], dict(date=now, state=st, policy=chosen, why=why))
     # 空頭實驗室：空頭時做多 vs 各種做空，哪種會贏（研究用，不自動出手）
     try:
         lab, bfw = bear_lab(samples, short_rows, cut, combos, vwin, old, now)
         out["bear_lab"] = [{k: m_[k] for k in ("name", "side", "train", "valid", "lb", "pass") if k in m_} for m_ in lab[:8]]
-        out["bear_forward"] = (list(old.get("bear_forward") or []) + ([bfw] if bfw else []))[-30:]
+        bf = forward_dedupe(old.get("bear_forward"), ("date", "name"))
+        out["bear_forward"] = (forward_add(bf, bfw, ("date", "name")) if bfw else bf)[-30:]
         top = next((m_ for m_ in lab if m_["pass"]), None)
         out["bear_pick"] = (dict({k: top[k] for k in ("name", "side", "P", "key") if k in top}, expected=top["valid"]["win"]) if top else None)
         log("==== 空頭實驗室（空頭日 挑選期／驗證期）====")
@@ -3671,7 +3734,7 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
         with open(os.path.join(HERE, "data", "paper.json"), encoding="utf-8") as f:
             sr = short_review(json.load(f))
         out["short"] = sr
-        out["short_hist"] = (list(old.get("short_hist") or []) + [dict(date=now, **{k: sr[k] for k in ("n", "win", "avg", "verdict")})])[-30:]
+        out["short_hist"] = forward_add(forward_dedupe(old.get("short_hist"), ("date",)), dict(date=now, **{k: sr[k] for k in ("n", "win", "avg", "verdict")}), ("date",))[-30:]
         log("做空試跑檢討：%d 筆、勝率 %s%%、平均 %s%% → %s" % (sr["n"], sr["win"], sr["avg"], sr["why"]))
     except Exception as ex:
         log("⚠ 做空試跑檢討失敗：%s" % str(ex)[:60])

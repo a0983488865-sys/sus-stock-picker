@@ -211,18 +211,102 @@ m2 = m.meta_adjust(mx, [dict(expected=65, n=10, win=64)] * 3)
 check("算準了 → 往預設放寬一步", m2["min_vwin"] == 65 and m2["switch"] == 5)
 check("真實結果不夠 → 用預設", m.meta_adjust({}, [dict(expected=70, n=2, win=0)])["min_vwin"] == 55)
 
-# 14) 緊急煞車：最近 6 筆勝不到 3 筆 → 暫停；每週優化換參數後自動解除
-m.STRAT = dict(updated="2026-12-01", policy={})
+# 14) 緊急煞車：最近 6 筆勝不到 3 筆 → 暫停；解除不依賴每週優化「寫入」新參數
+m.HOLIDAYS.clear()
+_P55 = dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04)
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_P55)})
 led = dict(orders=[dict(d0="2026-12-%02d" % (2 + k), mode="A", st="closed", ret=(2.0 if k < 2 else -1.0)) for k in range(6)], start="2026-12-01")
 m.update_brake(led, D(2026, 12, 9))
-check("多頭最近 6 筆只勝 2 筆 → 暫停", "多頭" in led["pause"])
+check("多頭最近 6 筆只勝 2 筆 → 暫停（記下暫停時的參數）", "多頭" in led["pause"] and led["pause"]["多頭"]["policy"]["min_score"] == 55)
 m.PAUSE.clear(); m.PAUSE.update(led["pause"])
 check("暫停中 policy 不出手", not m.policy("多頭")["on"] and m.policy("震盪")["on"])
+m.update_brake(led, D(2026, 12, 15))   # 12/10、11、14、15＝4 個交易日
+check("暫停寫入期間（機制檔沒更新）：暫停 4 個交易日還在暫停", "多頭" in led["pause"])
+m.update_brake(led, D(2026, 12, 16))   # 第 5 個交易日
+check("暫停寫入期間（機制檔沒更新）：暫停滿 5 個交易日自動解除，記下解除日", "多頭" not in led["pause"] and led["brake_reset"]["多頭"] == "2026-12-16")
+m.PAUSE.clear(); m.PAUSE.update(led["pause"])
+check("解除後 policy 恢復出手", m.policy("多頭")["on"])
+m.update_brake(led, D(2026, 12, 17))
+check("解除後同一批虧損的單不會一解除就又觸發（要重新累積 6 筆）", "多頭" not in led["pause"])
+led["orders"] += [dict(d0="2026-12-%02d" % (17 + k), mode="A", st="closed", ret=-1.0) for k in range(6)]
+m.update_brake(led, D(2026, 12, 24))
+check("解除後重新累積的 6 筆又很差 → 再暫停", "多頭" in led["pause"] and led["pause"]["多頭"]["since"] == "2026-12-24")
+check("交易日：12/30（不含）~ 1/6 平常 5 天", m.trading_days_after("2026-12-30", "2027-01-06") == 5)
+m.HOLIDAYS.add(D(2027, 1, 1))
+check("交易日：1/1 休市不算 → 4 天", m.trading_days_after("2026-12-30", "2027-01-06") == 4)
+m.HOLIDAYS.clear()
+led2 = dict(orders=[dict(d0="2026-12-%02d" % (2 + k), mode="A", st="closed", ret=-1.0) for k in range(6)], start="2026-12-01")
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_P55)})
+m.update_brake(led2, D(2026, 12, 9))
+m.PAUSE.clear(); m.PAUSE.update(led2["pause"])
+m.STRAT = dict(updated="2026-12-12", policy={"多頭": dict(_P55)})
+check("每週優化只是重寫同一組參數 → 還在暫停（舊規則週五觸發、週六就解除，等於沒暫停）", not m.policy("多頭")["on"])
+m.update_brake(led2, D(2026, 12, 14))
+check("每週優化重寫同一組參數、暫停還沒滿 5 個交易日 → 帳本裡也還在暫停", "多頭" in led2["pause"])
+m.STRAT = dict(updated="2026-12-12", policy={"多頭": dict(_P55, min_score=65)})
+check("每週優化換了這種盤的參數 → 馬上恢復", m.policy("多頭")["on"])
+m.update_brake(led2, D(2026, 12, 14))
+check("換參數後帳本裡的暫停也清掉（新機制之後還沒有 6 筆）", "多頭" not in led2["pause"])
 m.STRAT = dict(updated="2026-12-12", policy={})
-check("每週優化更新後自動恢復", m.policy("多頭")["on"])
-m.update_brake(led, D(2026, 12, 13))
-check("帳本裡的暫停也清掉（新機制之後還沒有 6 筆）", "多頭" not in led["pause"])
+m.PAUSE.clear(); m.PAUSE.update({"多頭": dict(since="2026-12-09", why="舊格式")})
+check("舊格式的暫停（沒記參數）：照舊規則，機制檔更新日期在暫停之後就解除", m.policy("多頭")["on"])
+m.STRAT = dict(updated="2026-12-01", policy={})
+check("舊格式的暫停：機制檔沒更新 → 還在暫停", not m.policy("多頭")["on"])
+led3 = dict(orders=[dict(d0="2026-12-%02d" % (2 + k), mode="A", st="closed", ret=-1.0) for k in range(6)], start="2026-12-01")
+m.STRAT = dict(updated="2026-12-01", policy={"多頭": dict(_P55)})
+m.update_brake(led3, D(2026, 12, 9))
+m.STRAT = dict(updated="2026-12-12", policy={"多頭": dict(_P55, min_score=65)})   # 週六換參數 → 週一盤中就恢復出手
+led3["orders"] += [dict(d0="2026-12-14", mode="A", st="closed", ret=-1.0)]
+m.update_brake(led3, D(2026, 12, 14))
+check("換參數解除時，解除日記成機制檔更新日（週六），週一新機制的單也算", led3["brake_reset"]["多頭"] == "2026-12-12" and "多頭" not in led3["pause"])
+led3["orders"] += [dict(d0="2026-12-%02d" % (15 + k), mode="A", st="closed", ret=-1.0) for k in range(5)]
+m.update_brake(led3, D(2026, 12, 21))
+check("換參數後新機制的 6 筆（含週一那筆）都虧 → 再暫停", "多頭" in led3["pause"] and led3["pause"]["多頭"]["since"] == "2026-12-21")
+_s0 = m.STRAT; m.STRAT = dict(updated="2026-12-16", period=["2025-12-18", "2026-12-15"], policy={"多頭": dict(_P55)}, stats={})
+m.PAUSE.clear(); m.PAUSE.update({"多頭": dict(since="2026-12-24", why="最近 6 筆勝 2 筆、累計 -7.0%", policy=dict(_P55))})
+_card = m.strategy_html({"state": "多頭"})
+check("網站卡片：暫停中的那種盤寫明滿 5 個交易日（或換參數）自動恢復", "⚠ 緊急煞車：大盤多頭暫停出手" in _card and "暫停滿 5 個交易日（或每週優化換了這種盤的參數）自動恢復" in _card)
+m.STRAT = _s0
 m.PAUSE.clear(); m.STRAT = {}
+
+# 14b) 每週檢討紀錄（forward）：同一天同一種盤只留最新一筆；既有資料也修好
+fw0 = [dict(date="2026-12-16", state="多頭", expected=68.8), dict(date="2026-12-16", state="震盪", expected=86.0),
+       dict(date="2026-12-16", state="多頭", expected=77.8), dict(date="2026-12-16", state="震盪", expected=88.2)]
+dd_ = m.forward_dedupe(fw0)
+check("forward 去重：同日同盤勢只留最新一筆", [(f["state"], f["expected"]) for f in dd_] == [("多頭", 77.8), ("震盪", 88.2)])
+check("forward 加一筆：同日同盤勢的舊紀錄先拿掉", [(f["state"], f["expected"]) for f in m.forward_add(dd_, dict(date="2026-12-16", state="多頭", expected=80.0))] == [("震盪", 88.2), ("多頭", 80.0)])
+import json as _json2
+_sj = _json2.load(open(os.path.join(HERE, "..", "data", "strategy.json"), encoding="utf-8"))
+for _k, _key in (("forward", ("date", "state")), ("short_hist", ("date",)), ("bear_forward", ("date", "name")), ("history", ("date", "state"))):
+    _ks = [tuple(f.get(x) for x in _key) for f in (_sj.get(_k) or [])]
+    check("data/strategy.json 的 %s 沒有同一天重複的紀錄" % _k, len(_ks) == len(set(_ks)))
+if m.OPT_WRITE_PAUSED:   # 恢復每週寫入後 strategy.json 會更新，這項就不檢查
+    check("暫停寫入期間 data/strategy.json 的參數沒動（多頭 55／震盪 35／+4%、更新日 12/16）", _sj["updated"] == "2026-12-16" and _sj["policy"]["多頭"]["min_score"] == 55 and _sj["policy"]["震盪"]["min_score"] == 35)
+_pre = D(2026, 6, 1)
+_fs = [dict(d=_pre + datetime.timedelta(days=k), state="多頭", sc=60, streak=1, nh=False, ld1=False, sure=bool(k % 2), r={tp_: 1.0 for tp_ in m.OPT_TPS}) for k in range(20)]
+_fdays = sorted(set(x["d"] for x in _fs))
+_old = dict(updated=str(_pre), holdout_from=str(m.HOLDOUT_FROM), policy={"多頭": dict(_P55)}, stats={"多頭": {"valid": dict(n=9, win=60.0, avg=0.8)}}, forward=list(fw0))
+_ls0 = m.load_strategy
+m.load_strategy = lambda: _old
+with contextlib.redirect_stdout(io.StringIO()):
+    of1 = m.optimize_strategy(_fs, _fdays)
+_old2 = dict(_old, forward=of1["forward"])
+m.load_strategy = lambda: _old2
+with contextlib.redirect_stdout(io.StringIO()):
+    of2 = m.optimize_strategy(_fs, _fdays)
+_today = str(m.tw_now().date())
+_rec = [f for f in of2["forward"] if f["date"] == _today and f["state"] == "多頭"]
+check("每週優化同一天跑兩次：檢討紀錄同日同盤勢只有一筆，舊的重複也清掉", len(_rec) == 1 and len([f for f in of2["forward"] if f["date"] == "2026-12-16"]) == 2)
+check("檢討紀錄照舊記上次預期勝率和之後的真實成績（之後 19 筆）", _rec[0]["expected"] == 60.0 and _rec[0]["n"] == 19)
+# 同一天重跑：上次更新就是今天。今天一定在封存期裡，所以暫時讓「是否封存」回 False，才走得到同一天重跑那一段
+m.load_strategy = lambda: dict(_old2, updated=_today, forward=of2["forward"])
+_is0 = m.is_sealed; m.is_sealed = lambda d: False
+with contextlib.redirect_stdout(io.StringIO()):
+    of3 = m.optimize_strategy(_fs, _fdays)
+m.is_sealed = _is0
+_r3 = [f for f in of3["forward"] if f["date"] == _today and f["state"] == "多頭"]
+check("上次更新就是今天（同一天重跑）→ 保留第一次的真實檢討（19 筆），不被 0 筆的紀錄蓋掉", len(_r3) == 1 and _r3[0]["n"] == 19)
+m.load_strategy = _ls0
 
 # 15) 保守估計：勝率一樣時樣本多的排前面；小樣本 100% 不會贏過大樣本 80%
 check("同勝率樣本多的保守估計較高", m.wilson_lb(79, 2156) > m.wilson_lb(79, 1184))

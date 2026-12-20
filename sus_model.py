@@ -290,20 +290,97 @@ def yahoo_decision_bars(sym, rng="2y", cutoff=DEC_HOUR):
     ts = res.get("timestamp") or []
     q = res["indicators"]["quote"][0]
     tz = datetime.timezone(datetime.timedelta(hours=8))
-    out = {}
+    out = {}; full = {}
     for i, t in enumerate(ts):
         dt = datetime.datetime.fromtimestamp(t, tz=tz)
-        if dt.hour >= cutoff:
-            continue
         o, hi, lo, c, v = q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i]
         if c is None or hi is None or lo is None:
+            continue
+        # 整天（含 13:00 以後）的原始高低收：只拿來和日K比對，找出 Yahoo 日K 事後回溯調整的倍數（asof_levels），不進選股
+        f_ = full.setdefault(dt.date(), [hi, lo, c])
+        f_[0] = max(f_[0], hi); f_[1] = min(f_[1], lo); f_[2] = c
+        if dt.hour >= cutoff:
             continue
         d = dt.date(); b = out.get(d)
         if b is None:
             out[d] = dict(d=d, o=round(o if o is not None else c, 2), h=round(hi, 2), l=round(lo, 2), c=round(c, 2), v=v or 0)
         else:
             b["h"] = max(b["h"], round(hi, 2)); b["l"] = min(b["l"], round(lo, 2)); b["c"] = round(c, 2); b["v"] += v or 0
+    for d, b in out.items():
+        b["fh"], b["fl"], b["fc"] = (round(x, 2) for x in full[d])
     return out
+
+# ---------------------------------------------------------------- 價格口徑（日K 回溯調整 vs 60 分K 原始價）
+# Yahoo 日K 會把「之後才發生」的配股、減資回溯調整到過去的價格（價格變成不在檔位上的數字），60 分K 卻是原始價格。
+# 回測判斷漲停、收盤鎖漲停、買不買得到時，要用「當天看得到的價格」：
+#   當天 d 的價格口徑＝只調整 d 以前（含 d）發生的事件＝Yahoo 現在的日K ÷（d 之後所有事件的倍數）。
+# d 之後的倍數由同一天「60 分K 原始價 ÷ 日K」的比例估計。乘回這個倍數只是抵銷 Yahoo 事後的調整，
+# 回到當天真正看到的價格（昨收＝當天的漲跌停基準價），之後才發生的事件不會影響當天的判斷。
+ADJ_TOL = 0.0005   # 比例容許誤差（另加日K、60 分K 都四捨五入到 2 位小數造成的誤差）
+ADJ_ONE = 0.0015   # 一段的倍數離 1 這麼近就當作沒調整
+
+def _med(xs):
+    s_ = sorted(xs); n_ = len(s_)
+    return s_[n_ // 2] if n_ % 2 else (s_[n_ // 2 - 1] + s_[n_ // 2]) / 2
+
+def asof_levels(bars, dec):
+    """回傳和 bars 等長的倍數 R：第 j 根日K 乘上 R[j] ≈ 那天的原始價格。
+    每天的比例＝60 分K 整天的高、低、收 ÷ 日K 的高、低、收（取中位數，至少兩個一致才採用）。
+    倍數只會在配股、減資的除權日改變：由新到舊分段，連續兩個有資料的日子都偏離目前這段才算新的一段（避免單日雜訊）；
+    每段取中位數，沒有 60 分K 的日子沿用後面（較新）那段。"""
+    n = len(bars)
+    raw = [None] * n; tol = [0.0] * n
+    for j, b in enumerate(bars):
+        x = (dec or {}).get(b["d"])
+        if not x or "fh" not in x:
+            continue
+        rs = [x[k2] / b[k1] for k1, k2 in (("h", "fh"), ("l", "fl"), ("c", "fc")) if b.get(k1) and x.get(k2)]
+        if len(rs) < 2:
+            continue
+        m_ = _med(rs); t_ = ADJ_TOL + 0.012 / max(b["c"], 0.01)
+        if sum(1 for r in rs if abs(r / m_ - 1) <= t_) >= 2:
+            raw[j] = m_; tol[j] = t_
+    ks = [j for j in range(n - 1, -1, -1) if raw[j] is not None]
+    gid = {}; members = [[]]; cur = None
+    for p, j in enumerate(ks):
+        r = raw[j]
+        if cur is not None and abs(r / cur - 1) > tol[j]:
+            nx = ks[p + 1] if p + 1 < len(ks) else None
+            if nx is not None and abs(raw[nx] / r - 1) <= max(tol[j], tol[nx]) and abs(raw[nx] / cur - 1) > tol[nx]:
+                members.append([])
+            else:
+                continue   # 單日雜訊：不採用
+        members[-1].append(r); gid[j] = len(members) - 1; cur = _med(members[-1])
+    lv = []
+    for m_ in members:
+        L = _med(m_) if m_ else 1.0
+        lv.append(1.0 if abs(L - 1) <= ADJ_ONE else L)
+    R = [1.0] * n; g = 0
+    for j in range(n - 1, -1, -1):
+        g = gid.get(j, g); R[j] = lv[g]
+    return R
+
+def snap_tick(p):
+    t = tick(p)
+    return round(round(p / t) * t, 2)
+
+def asof_view(bars, mb, R, i, cache):
+    """第 i 天的價格口徑（見上）：整串日K 乘 R[i]；倍數和第 i 天相同的日子（中間沒有配股減資）就是原始價格，對齊到檔位。
+    月K 的最高價同樣乘 R[i]（算歷史新高用）。R[i]＝1 時原樣回傳。"""
+    L = R[i] if R else 1.0
+    if L == 1.0:
+        return bars, mb
+    if L not in cache:
+        out = []
+        for j, b in enumerate(bars):
+            nb = dict(b)
+            for k in ("o", "h", "l", "c"):
+                v = b[k] * L
+                nb[k] = snap_tick(v) if R[j] == L else round(v, 2)
+            nb["v"] = int(round((b.get("v") or 0) / L))
+            out.append(nb)
+        cache[L] = (out, [dict(m, h=m["h"] * L) for m in (mb or [])])
+    return cache[L]
 
 def close_fill(prev_close, day_bar, mode="cons"):
     """13:25 用漲停價掛買（尾盤隔日沖的買法），收盤競價會不會成交：
@@ -4193,6 +4270,43 @@ def holdout_report(samples, hold_samples, test_days, hold_days, alld, etf):
     print("HOLDOUTJSON " + json.dumps(res, ensure_ascii=False, default=str), flush=True)
     return res
 
+def adj_compare_report(cmpA, adj_days, opt_new, opt_old, test_days, alld, wf=False):
+    """價格口徑修正前後對照：A 組（13:00 判定）買進候選／含只被大盤擋下，假設買得到 vs 確定買得到，和同晚 0050 比；
+    以及每週優化挑出的參數（只印、不寫入）"""
+    try:
+        etf = fetch_0050_adj("2y")
+    except Exception as ex_:
+        etf = None; log("⚠ 0050 還原收盤抓不到：%s" % str(ex_)[:80])
+    log("")
+    log("==== 價格口徑修正前後對照（ADJCMP；修正前＝Yahoo 日K 回溯調整價和 60 分K 原始價混用）====")
+    log("ADJCMP 當天價格口徑不是 1 的股票日 %d 個，其中進入 A 組初選 %d 個" % (adj_days["n"], adj_days["a13"]))
+    for key, label in (("", "買進候選"), ("_pre", "含只被大盤擋下")):
+        so = set((x[0], x[1]) for x in cmpA["old" + key] if x[3])
+        sn = set((x[0], x[1]) for x in cmpA["new" + key] if x[3])
+        for tag, tname in (("old", "修正前"), ("new", "修正後")):
+            T = cmpA[tag + key]
+            for sub, rows in (("假設買得到", T), ("確定買得到", [x for x in T if x[3]])):
+                S = wf_stats([dict(d=x[0], r=x[2]) for x in rows], etf, alld)
+                if not S.get("n"):
+                    log("ADJCMP A %s %s %s：0 筆" % (label, tname, sub)); continue
+                e_ = S.get("etf_same_nights")
+                log("ADJCMP A %s %s %s：%d 筆（%d 天）勝率 %.0f%% 平均 %+.2f%%｜同晚 0050 %s｜差距 %s" % (
+                    label, tname, sub, S["n"], S["days"], S["win"], S["avg"], "%+.2f%%" % e_ if e_ is not None else "-",
+                    "%+.2f%%" % (S["avg"] - e_) if e_ is not None else "-"))
+        log("ADJCMP A %s：修正前算確定買得到、修正後不算的 %d 筆：%s；修正後才算確定買得到的 %d 筆" % (
+            label, len(so - sn), "、".join("%s %s" % (d_, c_) for d_, c_ in sorted(so - sn)[:40]), len(sn - so)))
+    if wf or os.environ.get("SUS_OPT") == "1":
+        return
+    for tag, smp in (("修正前", opt_old), ("修正後", opt_new)):
+        log("ADJCMP 每週優化樣本 %s：%d 筆（確定買得到 %d 筆）" % (tag, len(smp), sum(1 for x in smp if x.get("sure"))))
+    for tag, smp in (("修正前", opt_old), ("修正後", opt_new)):
+        log("")
+        log("ADJCMP ===== 每週優化（%s樣本，只印不寫入）=====" % tag)
+        try:
+            optimize_strategy(smp, test_days, False)
+        except Exception:
+            log("⚠ ADJCMP 優化失敗：%s" % traceback.format_exc()[-300:])
+
 def run_backtest(days=60, workers=4, outdir=None):
     from concurrent.futures import ThreadPoolExecutor
     WF = os.environ.get("SUS_WF") == "1"        # 滾動驗證模式：拉長資料、日K近似的樣本另外收集
@@ -4280,6 +4394,11 @@ def run_backtest(days=60, workers=4, outdir=None):
         log("下市或停止交易的股票取得 %d/%d 檔歷史：%s" % (sum(1 for c in gone if c in data), len(gone),
             "、".join("%s(%s)" % (c, gone_src.get(c) or "無") for c in sorted(gone))))
     INDM = fetch_industry()
+    # 價格口徑：每檔日K 的「事後回溯調整倍數」（見 asof_levels）。判斷漲停、成交一律用當天看得到的價格
+    ADJ = {c: asof_levels(v[1], decs.get(c)) for c, v in data.items()}
+    VC = {c: {} for c in data}
+    log("價格口徑：%d 檔的日K 有事後回溯調整（配股、減資，共 %d 段），回測每天改用當天看得到的價格判斷漲停、收盤鎖漲停、買不買得到" % (
+        sum(1 for R in ADJ.values() if any(r != 1.0 for r in R)), sum(len(set(R)) - 1 for R in ADJ.values())))
     txd = {b["d"]: i for i, b in enumerate(tw)}
     txc = [b["c"] for b in tw]
     try:
@@ -4325,6 +4444,9 @@ def run_backtest(days=60, workers=4, outdir=None):
     log("處置股歷史：%d 筆（%d 檔）" % (len(drecs), len(dby)))
     dispn = 0
     opt_samples = []
+    opt_samples_old = []   # 修正前口徑（日K 回溯調整和 60 分K 原始價混用）的同一份樣本，只拿來對照每週優化受多大影響
+    cmpA = dict(new=[], old=[], new_pre=[], old_pre=[])   # A 組（13:00 判定）買進候選／含只被大盤擋下：修正後 vs 修正前，每筆 (日期, 報酬, 確定買得到)
+    adj_days = dict(n=0, a13=0)
     locked = dict(A_buy=0, A_sell=0, A_queue=0, B_buy=0, B_sell=0)
     regime = {}
     statsA = {}          # 尾盤 A 組，依「13:00 盤中選股」的判定分類
@@ -4344,14 +4466,43 @@ def run_backtest(days=60, workers=4, outdir=None):
                 return bk["o"], stuck
             return sell_next(bk, entry, tp)[0], stuck
         return None, stuck
+    def a_res(c, name, bars_, mb_, i, dp_, db_, Mx, dday_, d_, month1_):
+        """A 組一檔一天的結果（和下面主迴圈同一套規則），給「價格口徑修正前後」對照用"""
+        if db_["v"] < 300000 or db_["c"] < 5 or not (dp_ >= 5 or c in dday_): return None
+        ath_ = max([m["h"] for m in mb_ if m["d"] < month1_] or [0])
+        I_ = indicators(bars_[:i] + [db_], ath_)
+        e_ = evaluate(c, name, I_, dday_, Mx, d_)
+        c0_, pc_, st_ = bars_[i]["c"], bars_[i - 1]["c"], Mx["state"]
+        sure_, _ = close_fill(pc_, bars_[i], "cons"); got_, _ = close_fill(pc_, bars_[i], "opt")
+        rc_ = None
+        if got_:
+            sp_, _ = sell_from(bars_, i + 1, c0_, policy_tp(st_))
+            if sp_ is not None: rc_ = (sp_ / c0_ - 1 - trade_cost(pos_amount(st_))) * 100
+        is_c_ = e_["verdict"] == "買進候選"
+        mf_ = [w_ for w_ in e_["warns"] if w_.startswith("濾網：")]
+        pre_ = is_c_ or (e_["verdict"] == "觀察" and bool(mf_) and all("大盤不是多頭" in w_ for w_ in mf_))
+        opt_ = None
+        if got_ and not e_["excl"] and not I_["left_mountain"] and I_["limit_up"]:
+            rets_ = {}
+            for tp_k in OPT_TPS:
+                sp_, _ = sell_from(bars_, i + 1, c0_, tp_k)
+                if sp_ is not None: rets_[tp_k] = (sp_ / c0_ - 1 - trade_cost(pos_amount(st_))) * 100
+            if rets_:
+                opt_ = dict(d=d_, state=st_, sc=e_["score"], streak=I_["lu_streak"], nh=bool(I_["new_high_250"]),
+                            ld1=bool(is_limit_down(c0_, bars_[i + 1])), r=rets_, sure=bool(sure_))
+        return dict(is_c=is_c_, pre=pre_, rc=rc_, sure=bool(sure_), opt=opt_)
     WCODES = ("2330", "2454", "2317", "2382")
     for d in loop_days:
         hd = d in hold_days   # 封存期的日子：只收集 A 組樣本給驗收報告，不進任何主統計
         # 當天全市場：收盤後（day，給收盤後清單 / 隔天開盤買 B 組用）與 13:00 盤中（dday13，給尾盤 A 組用）
         day = []; dday13 = []; dproxy = []
         lu = ld = dlu = dld = 0
+        old13 = {}; dlu_o = dld_o = 0   # 修正前口徑（只有當天價格口徑不是 1 的股票才不同）
         for c, (name, bars, mb) in data.items():
             i = idx[c].get(d)
+            bars0, mb0 = bars, mb
+            if i is not None and i >= 1:
+                bars, mb = asof_view(bars0, mb0, ADJ[c], i, VC[c])
             if c in gone and not hd and i is not None and i >= 61 and i + 1 == len(bars):
                 b_, pb_ = bars[i], bars[i - 1]
                 if b_["v"] >= 300000 and b_["c"] >= 5 and b_["c"] >= pb_["c"] * 1.05:
@@ -4374,9 +4525,17 @@ def run_backtest(days=60, workers=4, outdir=None):
                 if WF and not hd:   # 滾動驗證：沒有盤中資料的日子用日K近似 13:00（偷看收盤），只收進另外的 px 樣本
                     dproxy.append((c, name, bars, mb, i, pct, dict(b)))
                 continue
+            db_raw = db
             db = dict(db, o=b["o"])   # 開盤價用日K（60 分 K 的第一根有時不是開盤成交價）
             if is_limit_up(pb["c"], db): dlu += 1
             if is_limit_down(pb["c"], db): dld += 1
+            if bars is not bars0:
+                adj_days["n"] += 1
+                dbo = dict(db_raw, o=bars0[i]["o"])
+                old13[c] = (bars0, mb0, dbo, (dbo["c"] / bars0[i - 1]["c"] - 1) * 100)
+                dlu_o += is_limit_up(bars0[i - 1]["c"], dbo); dld_o += is_limit_down(bars0[i - 1]["c"], dbo)
+            else:
+                dlu_o += is_limit_up(pb["c"], db); dld_o += is_limit_down(pb["c"], db)
             dday13.append((c, name, bars, mb, i, (db["c"] / pb["c"] - 1) * 100, db))
         w = [x[5] for x in day if x[0] in WCODES]
         ti = txd.get(d)
@@ -4388,8 +4547,10 @@ def run_backtest(days=60, workers=4, outdir=None):
         if ti is not None and txb:
             seq = txc[:ti] + [txb["c"]]
             state13 = classify_market(sum(w13) / len(w13) if w13 else None, seq[-1], ma(seq, 20), ma(seq, 60), dlu, dld)
+            state13_o = classify_market(sum(w13) / len(w13) if w13 else None, seq[-1], ma(seq, 20), ma(seq, 60), dlu_o, dld_o)
         else:
             state13 = state; dec_cov["tx_miss"] += 1
+            state13_o = state13
         M = {"state": state}
         if not hd:
             states[d] = state
@@ -4433,6 +4594,19 @@ def run_backtest(days=60, workers=4, outdir=None):
                     rc_ = (sp / c0 - 1 - trade_cost(pos_amount(state13))) * 100
                     goneA["pna"] += 1; goneA["pw"] += rc_ > 0; goneA["pr"] += rc_
         for (c, name, bars, mb, i, dp, db) in dday13:
+            if not hd:   # 價格口徑修正前後對照（修正前＝日K 回溯調整價和 60 分K 原始價混用）
+                rn_ = a_res(c, name, bars, mb, i, dp, db, M13, dday, d, month1)
+                if c in old13 or state13_o != state13:
+                    bo_, mbo_, dbo_, dpo_ = old13.get(c) or (bars, mb, db, dp)
+                    ro_ = a_res(c, name, bo_, mbo_, i, dpo_, dbo_, {"state": state13_o}, dday, d, month1)
+                    if c in old13 and (rn_ or ro_): adj_days["a13"] += 1
+                else:
+                    ro_ = rn_
+                for tag_, r_ in (("new", rn_), ("old", ro_)):
+                    if not r_ or r_["rc"] is None: continue
+                    if r_["is_c"]: cmpA[tag_].append((d, c, r_["rc"], r_["sure"]))
+                    if r_["pre"]: cmpA[tag_ + "_pre"].append((d, c, r_["rc"], r_["sure"]))
+                if ro_ and ro_["opt"]: opt_samples_old.append(ro_["opt"])
             if db["v"] < 300000 or db["c"] < 5 or not (dp >= 5 or c in dday): continue
             ath = max([m["h"] for m in mb if m["d"] < month1] or [0])
             I = indicators(bars[:i] + [db], ath)
@@ -4560,6 +4734,10 @@ def run_backtest(days=60, workers=4, outdir=None):
             optimize_strategy(opt_samples, test_days, write_ok, short_rows=short_rows)
         except Exception:
             log("⚠ 自動優化失敗：%s" % traceback.format_exc()[-400:])
+    try:
+        adj_compare_report(cmpA, adj_days, opt_samples, opt_samples_old, test_days, alld, WF)
+    except Exception:
+        log("⚠ 價格口徑對照失敗：%s" % traceback.format_exc()[-400:])
     etf_adj = None
     if WF or UNSEAL:
         try:

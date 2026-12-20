@@ -497,6 +497,30 @@ fake_q = dict(open=[50, 52, 54, 55, 55, 53], high=[52, 54, 55, 55, 55, 53], low=
 m.http_json = lambda url, tries=3, wait=1.0: dict(chart=dict(result=[dict(timestamp=[ts(*x) for x in hours], indicators=dict(quote=[fake_q]))]))
 db = m.yahoo_decision_bars("9999.TW")[D(2026, 12, 1)]
 check("13:00 盤中K＝9:00~12:59（收 55、量 1000、最低 49.5），沒偷看收盤的 53", (db["c"], db["v"], db["l"], db["h"]) == (55, 1000, 49.5, 55))
+check("60 分K 另記整天原始高低收（只拿來比對日K 調整倍數）", (db["fh"], db["fl"], db["fc"]) == (55, 49.5, 53))
+
+# 9b) 價格口徑：Yahoo 日K 回溯調整配股、減資，60 分K 是原始價 → 判斷漲停、成交要用當天看得到的價格
+#     原始：昨收 30.15、今天收 33.15＝漲停鎖死（盤中打開過）；之後（第 5 天）除權配股 10%，Yahoo 把前 4 天都除以 1.1
+raw = [bar(D(2026, 11, 2), 29, 29.2, 28.8, 29.0), bar(D(2026, 11, 3), 29, 29.6, 28.9, 29.5), bar(D(2026, 11, 4), 29.5, 30.2, 29.4, 30.15),
+       bar(D(2026, 11, 5), 31.5, 33.15, 31.0, 33.15), bar(D(2026, 11, 6), 30.2, 30.8, 29.9, 30.5), bar(D(2026, 11, 9), 30.5, 31.2, 30.3, 31.0)]
+adjk = [dict(b, **{k: round(b[k] / 1.1, 2) for k in "ohlc"}) if j < 4 else dict(b) for j, b in enumerate(raw)]
+dec9 = {b["d"]: dict(b, fh=b["h"], fl=b["l"], fc=b["c"]) for b in raw}
+R9 = m.asof_levels(adjk, dec9)
+check("找出回溯調整倍數：除權日以前 ≈1.1、之後＝1", all(abs(r - 1.1) < 0.002 for r in R9[:4]) and R9[4:] == [1.0, 1.0])
+check("修正前（日K 調整價）：鎖漲停被誤判成買得到（假成交）", m.close_fill(adjk[2]["c"], adjk[3]) == (True, False))
+v9, _ = m.asof_view(adjk, [], R9, 3, {})
+check("修正後：第 4 天用當天看得到的價格（昨收 30.15、收 33.15）", (v9[2]["c"], v9[3]["c"], v9[3]["l"]) == (30.15, 33.15, 31.0))
+check("修正後：收盤鎖漲停 → 保守買不到", m.close_fill(v9[2]["c"], v9[3]) == (False, True))
+# 不偷看未來：第 4 天的判斷，和「只拿到第 4 天為止的資料」（那時 Yahoo 還沒調整、倍數全是 1）完全一樣
+R_cut = m.asof_levels(raw[:4], dec9)
+check("只有當時資料時倍數全是 1，判斷結果相同", R_cut == [1.0] * 4 and m.close_fill(raw[2]["c"], raw[3]) == m.close_fill(v9[2]["c"], v9[3]))
+check("之後才發生的配股不影響過去：第 4 天以前的價格＝原始價", [(b["o"], b["h"], b["l"], b["c"]) for b in v9[:4]] == [(b["o"], b["h"], b["l"], b["c"]) for b in raw[:4]])
+v9e, _ = m.asof_view(adjk, [], R9, 4, {})
+check("除權當天：倍數 1，昨收＝除權參考價（約 33.15/1.1），不是原始昨收", v9e is adjk and abs(v9e[3]["c"] - 33.15 / 1.1) < 0.01)
+check("月K 最高價同樣換回當天口徑", abs(m.asof_view(adjk, [dict(d=D(2026, 10, 1), h=40.0)], R9, 3, {})[1][0]["h"] - 40.0 * R9[3]) < 1e-9)
+dec_bad = dict(dec9); dec_bad[raw[4]["d"]] = dict(dec9[raw[4]["d"]], fh=33, fl=33, fc=33)   # 單日雜訊
+check("單日比例異常不會被當成調整", m.asof_levels(raw, dec_bad) == [1.0] * 6)
+check("沒有 60 分K 的股票（例如交易所日K）倍數全是 1", m.asof_levels(raw, {}) == [1.0] * 6)
 
 # 10) 模擬單：尾盤單收盤鎖漲停 → 標 qlu；主要成績和回測一樣假設買得到，另列「確定買得到」
 m.BARS.clear()

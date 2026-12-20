@@ -1,0 +1,31 @@
+name: 研究：同一筆錢 vs 0050
+# 研究用（tools/capital_vs_0050.py）：抓資料、算報告，結果印在 log（CAP 開頭）並存成 artifact。不動網站、不寫 main。
+on:
+  push:
+    branches: ["claude/capital-vs-0050"]
+    paths: ["tools/capital_vs_0050.py", ".github/workflows/capital.yml"]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  capital:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: 建資料並分析
+        env:
+          TZ: Asia/Taipei
+        run: python tools/capital_vs_0050.py --build --analyze
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capital
+          path: |
+            research/capital_data.json.gz
+            research/capital_report.md
+          if-no-files-found: ignore

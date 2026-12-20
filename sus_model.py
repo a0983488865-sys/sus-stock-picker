@@ -720,13 +720,28 @@ def load_pause(outdir=None):
         if pause_active(st):
             log("⚠ 緊急煞車中：大盤%s暫停出手（%s 起，%s）" % (st, PAUSE[st].get("since"), PAUSE[st].get("why")))
 
+def brake_since(bp, st, led):
+    """煞車累積的起點：這種盤的參數「真的換了」的那天（機制檔更新日），不是機制檔每次的更新日。
+    恢復每週寫入後，同一組參數重寫一次不會把累積歸零（判斷方式和 brake_new_policy 一樣用 _pol_key）。
+    bp = led["brake_pol"]：{狀態: {key: 參數, since: 起點}}；第一次沒有紀錄時用目前的機制檔更新日（和舊規則一樣）。"""
+    key = list(_pol_key((STRAT.get("policy") or {}).get(st)))
+    upd = str(STRAT.get("updated") or led.get("start") or "")
+    cur = bp.get(st)
+    if not isinstance(cur, dict) or "key" not in cur:
+        bp[st] = dict(key=key, since=upd)
+    elif list(cur["key"]) != key:
+        log("緊急煞車：大盤%s的參數換了（%s → %s），模擬單從 %s 之後重新累積" % (st, cur["key"], key, upd))
+        bp[st] = dict(key=key, since=upd)
+    return str(bp[st].get("since") or "")
+
 def update_brake(led, today):
     """每天收盤後檢查：目前機制下，多頭（尾盤 A）／震盪（減量 AR）最近 BRAKE_N 筆已結算的單成績太差 → 暫停那種盤。
     解除：暫停滿 BRAKE_COOL 個交易日，或每週優化換了這種盤的參數（見 BRAKE_COOL 的說明）；解除日記在 led["brake_reset"]，之後重新累積。"""
     pz = led.setdefault("pause", {})
     rs = led.setdefault("brake_reset", {})
-    since = str(STRAT.get("updated") or led.get("start") or "")
+    bp = led.setdefault("brake_pol", {})
     for st, md in (("多頭", "A"), ("震盪", "AR")):
+        since = brake_since(bp, st, led)
         if st in pz:
             why = None
             if brake_new_policy(st, pz[st]):
@@ -879,6 +894,9 @@ def evaluate(code, name, I, disp, M, today):
                 why.append("大盤不是多頭（回測：震盪盤隔天跌停機率加倍）")
             else:
                 why.append("大盤%s：本週機制在這種盤不出手（回測或最近驗證勝率不夠）" % M.get("state"))
+        elif not P["on"]:
+            # 2026-12-20 起：多頭暫停（緊急煞車）或每週優化把多頭設成不出手時，候選、模擬單 A／B 也跟著停，和網站「暫停出手」一致
+            why.append("大盤多頭：%s" % ("緊急煞車暫停出手（最近模擬單成績太差）" if pause_active("多頭") else "本週機制在這種盤不出手（回測或最近驗證勝率不夠）"))
         if why:
             verdict = "觀察"
             W.extend("濾網：" + w for w in why)

@@ -753,6 +753,8 @@ def analyze():
     m_ = J["meta"]
     P("# 同一筆錢：短線／波段 vs 0050（研究報告）")
     P("")
+    P('> **執行長審核結論（2026-12-20）**：C 波段的長期數字為「未確認」（股票池幾乎只有現存股票、個股價格可能沒還原減資），不能對外引用，也不能據此調整規則。另外三點註記：A 用的 DEFAULT_POLICY 查不到是用哪段資料定的；封存期已經看過兩次（第一次執行後才改成 DEFAULT_POLICY）；這次上市處置股的歷史資料抓不到。')
+    P("")
     P("資料建立 %s；日K %s（%s ~ %s）；A 尾盤盤中資料從 %s 開始；封存線 %s。" % (J["built"], J["rng"], J["dates"][0], J["dates"][-1], J.get("a_from"), J["holdout"]))
     P("股票池 %d 檔，期間下市或停止交易 %d 檔中取得 %d 檔（交易所補 %d）；60 分K 缺 %d/%d 個股票日；本週機制 %s。" % (
         m_["universe"], m_["gone"], m_["gone_got"], m_["gone_ex"], m_["dec_miss"], m_["dec_days"], m_.get("strategy")))

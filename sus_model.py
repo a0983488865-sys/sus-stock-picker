@@ -12,6 +12,7 @@ import sys, os, json, re, time, math, datetime, html, webbrowser, traceback
 import urllib.request, urllib.error, ssl
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from holdout import HOLDOUT_FROM, unsealed, is_sealed, before_holdout, assert_no_holdout
+import core0050   # 0050 長期數字（含息重建、200 日線參考），研究和網站共用
 
 VERSION = "v2 (2026-12-09)"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2199,7 +2200,7 @@ HOLD_HTML = """
 <button id='hexp'>匯出到上面框框</button> <button id='himp'>從框框匯入</button></details>
 <p class='small'><b>短線</b>依書中規則提示：成本 -10% 停損、跌停必賣、連續漲停打開要拔檔、從近期高點回落 11% 賣 8 成、+20% 起分批停利（25% 拔 1/3、30% 再拔 1/3）、接近整數關卡先賣；帳戶整體賺錢才加碼，賠錢時買一檔就要先賣一檔（賣最弱的）。<br>
 <b>長期</b>依你訂的本益比規則（用你填的預估 EPS 算）：18 倍以下照計畫買、18～22 倍只買半批、22 倍以上不加碼、25 倍以上可先賣一部分；從買進後最高價回落兩成賣一部分。短線的停損、跌停必賣不套用在長期持股上。<br>
-<b>0050 核心</b>：看 200 日線，站上續抱，跌破可考慮暫時轉現金、站回再買回；每季再平衡回 7 成核心、3 成短線。<br>
+<b>0050 核心</b>：定期定額、長抱，不因跌破 200 日線轉現金（200 日線只當參考；研究顯示歷史上跌破時轉現金並沒有比較好）；每季再平衡回 7 成核心、3 成短線。<br>
 <b>避險（反向 ETF，例如 00632R 反 1）</b>：代號 00 開頭、R 結尾的會自動歸這類。0050 在 200 日線下可續抱，站回就賣；反向 ETF 長抱會耗損，只做短期避險。</p>
 </div>
 <script>
@@ -2224,9 +2225,9 @@ function adviseLong(h,d){
   return out;
 }
 function adviseCore(h,d){
-  if(!(D.core&&D.core.m200)) return [['hold','200 日線資料暫缺']];
-  return d.c>=D.core.m200 ? [['hold','0050 在 200 日線（'+D.core.m200.toFixed(2)+'）之上：核心續抱']]
-                          : [['sell','0050 跌破 200 日線（'+D.core.m200.toFixed(2)+'）：可考慮核心暫時轉現金，站回再買回']];
+  if(!(D.core&&D.core.m200)) return [['hold','核心續抱、照常定期定額（200 日線參考資料暫缺）']];
+  return d.c>=D.core.m200 ? [['hold','核心續抱、照常定期定額（參考：0050 在 200 日線 '+D.core.m200.toFixed(2)+' 之上）']]
+                          : [['hold','核心續抱、照常定期定額，不轉現金（參考：0050 在 200 日線 '+D.core.m200.toFixed(2)+' 之下，歷史上這時候轉現金並沒有比較好）']];
 }
 function kind(h){return (h.k==='hedge'||/^00\\d+R$/.test(h.code||''))?'hedge':(h.k||'short')}
 function adviseHedge(h,d){
@@ -2350,49 +2351,25 @@ el.innerHTML='⚠ 這份清單是 '+DD+' 的資料，可能沒有自動更新（
 CORE_STATE = {}
 
 def long_0050_stats(start=datetime.date(2014, 1, 1)):
-    """用 Yahoo 0050.TW 日K「還原收盤」（含配息）實際計算：長抱 vs 跌破 200 日線轉現金。
-    2014 以前 Yahoo 的 0050 資料有錯（價格不連續），所以從 2014 起算。"""
-    res = None
-    for rng in ("15y", "max"):
+    """0050 長期數字：一直長抱 vs 200 日線（參考）。算法跟研究 tools/core_0050_rule.py 共用 core0050.py：
+    Yahoo 原始開收盤＋配息事件自己重建含息報酬（不用 Yahoo adjclose／close）、2014 以前補 1 拆 4、剔除拆分停牌假K棒、
+    收盤訊號隔天開盤成交（不偷看收盤）、手續費＋證交稅＋每邊 0.1% 滑價、現金 0 利息。"""
+    res, last = None, None
+    for hh in (1, 2):
         try:
-            j = http_json(YAHOO.format(h=1, sym="0050.TW", rng=rng, itv="1d"), tries=2)
-            r_ = j["chart"]["result"][0]
-            n_ = len(r_.get("timestamp") or [])
-            log("0050 長期資料 %s：%d 筆，間隔 %s" % (rng, n_, (r_.get("meta") or {}).get("dataGranularity")))
-            if n_ > 2500 and (r_.get("meta") or {}).get("dataGranularity", "1d") == "1d":
-                res = r_; break
+            r_ = http_json(core0050.url(hh), tries=2)["chart"]["result"][0]
+            J = core0050.parse_chart(r_)
+            log("0050 長期資料 query%d：%d 筆、配息 %d 筆、分割 %s" % (hh, len(J["rows"]), len(J["divs"]), J["splits"]))
+            if len(J["rows"]) > 2500 and J["divs"]:
+                res = J; break
         except Exception as ex:
-            log("0050 長期資料 %s 失敗：%s" % (rng, str(ex)[:60]))
+            last = ex; log("0050 長期資料 query%d 失敗：%s" % (hh, str(ex)[:60]))
     if res is None:
-        raise RuntimeError("讀不到 0050 長期日K")
-    ts = res.get("timestamp") or []
-    adj = ((res["indicators"].get("adjclose") or [{}])[0].get("adjclose")) or res["indicators"]["quote"][0]["close"]
-    tz8 = datetime.timezone(datetime.timedelta(hours=8))
-    rows = [(datetime.datetime.fromtimestamp(t, tz=tz8).date(), a) for t, a in zip(ts, adj) if a]
-    rows = [r for r in rows if r[0] >= start - datetime.timedelta(days=320)]
-    px = [a for _, a in rows]; ds = [d for d, _ in rows]
-    k0 = next((i for i, d in enumerate(ds) if d >= start and i >= 200), None)
-    if k0 is None:
-        raise RuntimeError("資料期間不足（%s~%s，%d 筆）" % (ds[0] if ds else "-", ds[-1] if ds else "-", len(ds)))
-    cost = 0.001425 * 2 + 0.001   # 一買一賣手續費 + 0050 證交稅 0.1%
-    hold = [1.0]; sw = [1.0]; inm = True; switches = 0
-    for i in range(k0 + 1, len(px)):
-        r = px[i] / px[i - 1]
-        hold.append(hold[-1] * r)
-        sw.append(sw[-1] * (r if inm else 1.0))
-        m200 = sum(px[i - 199:i + 1]) / 200
-        want = px[i] >= m200          # 收盤決定，當天收盤成交
-        if want != inm:
-            inm = want; switches += 1; sw[-1] *= (1 - cost / 2)
-    yrs = (ds[-1] - ds[k0]).days / 365.25
-    def mdd(v):
-        pk, m = v[0], 0.0
-        for x in v:
-            pk = max(pk, x); m = min(m, x / pk - 1)
-        return m * 100
-    return dict(d0=str(ds[k0]), d1=str(ds[-1]), n=len(px) - k0, yrs=round(yrs, 1),
-                hold_cagr=(hold[-1] ** (1 / yrs) - 1) * 100, hold_mdd=mdd(hold),
-                sw_cagr=(sw[-1] ** (1 / yrs) - 1) * 100, sw_mdd=mdd(sw), switches=switches)
+        raise RuntimeError("讀不到 0050 長期日K（含配息事件）%s" % ("" if last is None else str(last)[:60]))
+    L = core0050.long_stats(res, start=start)
+    if L["bad"]:
+        log("⚠ 0050 重建含息報酬與 Yahoo 還原價日報酬不一致的日子（已知 2014-10-24 是 Yahoo 錯）：%s" % ", ".join(str(d) for d in L["bad"][:8]))
+    return L
 
 def bear_html(f):
     """本週機制卡片空頭那一列：空頭實驗室排行（研究用）"""
@@ -2494,26 +2471,35 @@ def core_html(M, led):
         sat = "今天大盤震盪：減量，每檔約 %s 元、最多 %d 檔，只做「震盪減量名單」。%s" % (format(today_amt, ","), SAT_MAXN, plan)
     else:
         sat = "今天大盤空頭：衛星不出手，放現金。%s" % plan
+    CORE_RESEARCH = ("研究（12/21，挑選期 2014–2020、驗證期 2021–2026/06）：驗證期 200 日線擇時和一直長抱的年化差距不顯著"
+                     "（200 日線少 1.5 個百分點，90% 區間 −11～+7）；挑選期擇時每年少 3～6 個百分點；少跌只靠少數幾次大跌"
+                     "（2018 年反而跌更深、2026 下半年反而虧更多）。樣本期是台積電帶動的強多頭，不保證未來。")
     try:
         L = long_0050_stats()
-        log("0050 長期計算：%s~%s n=%d 長抱年化 %.1f%% 最大跌幅 %.1f%%｜200日線版 年化 %.1f%% 最大跌幅 %.1f%% 換手 %d 次" % (
+        log("0050 長期計算：%s~%s n=%d 長抱年化 %.1f%% 最大跌幅 %.1f%%｜200日線(參考) 年化 %.1f%% 最大跌幅 %.1f%% 換手 %d 次" % (
             L["d0"], L["d1"], L["n"], L["hold_cagr"], L["hold_mdd"], L["sw_cagr"], L["sw_mdd"], L["switches"]))
-        cmp_ = "（實際計算 %s~%s：這樣做年化 %.1f%%、最大跌幅 %.0f%%；一直長抱年化 %.1f%%、最大跌幅 %.0f%%。）" % (
-            L["d0"][:7], L["d1"][:7], L["sw_cagr"], L["sw_mdd"], L["hold_cagr"], L["hold_mdd"])
-        foot = ("0050 長期數字由程式每天實際計算：資料來源 Yahoo 0050.TW 日K 還原收盤價（含配息），期間 %s ~ %s，共 %d 個交易日（約 %.1f 年）；"
-                "200 日線版＝收盤跌破 200 日線當天收盤賣、站回當天收盤買，含手續費與證交稅，現金不計利息。2014 年以前 Yahoo 資料有誤所以不採用；過去績效不代表未來。") % (
-                L["d0"], L["d1"], L["n"], L["yrs"])
+        nums = ("<table><tr><th>%s ~ %s</th><th>年化</th><th>最大跌幅</th></tr>"
+                "<tr><td><b>一直長抱（建議）</b></td><td>%.1f%%</td><td>%.0f%%</td></tr>"
+                "<tr><td>200 日線（參考）：跌破轉現金、站回買回</td><td>%.1f%%</td><td>%.0f%%</td></tr></table>") % (
+            h(L["d0"][:7]), h(L["d1"][:7]), L["hold_cagr"], L["hold_mdd"], L["sw_cagr"], L["sw_mdd"])
+        foot = ("0050 長期數字由程式每天實際計算（和研究程式 tools/core_0050_rule.py 共用同一套算法）：Yahoo 0050.TW 日K 原始開收盤＋配息，"
+                "自己重建含息報酬（配息在除息日再投入；Yahoo 還原價 2014-10 那次配息多算約 7%%，所以不用），2014 年以前補上 2025-06 的 1 拆 4，"
+                "剔除拆分停牌那幾天；期間 %s ~ %s，共 %d 個交易日（約 %.1f 年），一次投入。200 日線版＝收盤跌破含息 200 日線、隔天開盤賣，"
+                "站回、隔天開盤買（%d 次換手），扣手續費 0.1425%%、證交稅 0.1%%、每邊滑價 0.1%%，現金不計利息；不計配息的稅與健保補充保費。"
+                "上方的收盤與 200 日均線用原始收盤價（和看盤軟體一致），偶爾會和含息 200 日線判斷不同。過去績效不代表未來。") % (L["d0"], L["d1"], L["n"], L["yrs"], L["switches"])
     except Exception as ex:
         log("⚠ 0050 長期計算失敗：%s %s" % (type(ex).__name__, str(ex)[:80]))
-        cmp_ = ""; foot = "0050 長期數字暫時算不出來（資料讀取失敗），先不顯示。"
-    core = ("0050 在 200 日線之上，長期趨勢偏多，核心照常長抱。" if above else
-            "0050 跌破 200 日線，長期趨勢轉弱。仍建議長抱為主；如果怕大跌，可把核心暫時轉成現金，等站回 200 日線再買回。" + cmp_)
+        nums = ""; foot = "0050 長期數字暫時算不出來（資料讀取失敗），先不顯示。"
+    ref = ("目前 0050 在 200 日線之上（參考資訊）。" if above else
+           "目前 0050 在 200 日線之下（參考資訊）：歷史上這時候轉現金並沒有比較好，照常定期定額、長抱。")
     return ("<h2>資金配置（0050 核心 + 短線衛星）</h2><div class='card'><div class='mk'>"
             "<div>0050 收盤<br><span class='big'>%s</span></div><div>200 日均線<br><span class='big'>%s</span></div>"
-            "<div>長期趨勢<br><span class='big %s'>%s</span></div></div>"
-            "<p><b>核心 70%%：0050 長抱。</b>%s</p><p><b>衛星 30%%：短線。</b>%s</p>"
+            "<div>200 日線（參考）<br><span class='big %s'>%s</span></div></div>"
+            "<p><b>核心 70%%：0050 定期定額、長抱，不因跌破 200 日線轉現金。</b>%s</p>%s"
+            "<p class='small'>%s</p>"
+            "<p><b>衛星 30%%：短線。</b>%s</p>"
             "<p class='small'>%s建議配置是 70%% 0050 + 30%% 短線衛星，每季再平衡一次回到 7:3。</p></div>") % (
-        fmt(p), fmt(m200), "up" if above else "dn", "偏多（200日線上）" if above else "轉弱（200日線下）", h(core), h(sat), h(foot))
+        fmt(p), fmt(m200), "up" if above else "dn", "在線上" if above else "在線下", h(ref), nums, h(CORE_RESEARCH), h(sat), h(foot))
 
 # ---------------------------------------------------------------- 長線觀察名單（基本面）
 # 資料：證交所／櫃買 OpenAPI 的月營收（t187ap05）、綜合損益表一般業（t187ap06_ci，今年累計到最新一季）、本益比（BWIBBU）。
@@ -3047,9 +3033,9 @@ def run_site(outdir, workers=4):
         SATN = {"cash": "放現金", "go": "可以出手（尾盤隔日沖）", "reduce": "減量（每檔約 6,000 元，只做震盪減量名單）"}
         if mk.get("prev_core") and mk["core"] and mk["core"] != mk["prev_core"]:
             if mk["core"] == "below":
-                log("ALERT date=%s 0050 跌破 200 日線（收 %s、均線 %s）：核心可考慮暫時轉現金，等站回再買回" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
+                log("ALERT date=%s 0050 跌破 200 日線（收 %s、均線 %s）：僅供參考，核心照常定期定額、長抱，不轉現金（研究：歷史上跌破時轉現金並沒有比較好）" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
             else:
-                log("ALERT date=%s 0050 站回 200 日線（收 %s、均線 %s）：若先前轉現金，可買回 0050 核心" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
+                log("ALERT date=%s 0050 站回 200 日線（收 %s、均線 %s）：僅供參考，核心照常定期定額、長抱" % (sdate, fmt(CORE_STATE["p"]), fmt(CORE_STATE["m200"])))
         if mk.get("prev_sat") and mk["sat"] and mk["sat"] != mk["prev_sat"]:
             log("ALERT date=%s 衛星建議改變：%s → %s" % (sdate, SATN.get(mk["prev_sat"]), SATN.get(mk["sat"])))
         pdt = mk.get("prev_date")

@@ -20,7 +20,10 @@
   close ：第 i+1 天收盤成交。
 
 成本：手續費 0.1425%（不打折；每筆最低 20 元，只影響定期定額每月 1 萬元的小額單）、賣出證交稅 0.1%、每邊滑價 0.1%。
-現金利息：年 0% 與 1.5% 各算一次（按日曆日複利）。配息全部再投入（不計二代健保與所得稅）。
+現金利息：年 0% 與 1.5% 各算一次（按日曆日複利）。配息全部在除息日再投入（不計二代健保 2.11%、所得稅、
+  約一個月的發放延遲；對長抱略有利，約每年 0.05～0.1 個百分點）。
+  200 日線算在含息還原價上；看盤軟體的原始價格 200 日線偶爾判斷不同（2014 起約 128 天），網站若採用要統一口徑。
+定期定額：報酬欄是 IRR（資金加權），不能跟一次投入的年化直接比；另列時間加權年化（TWR）供對照。
 
 挑選／驗證：
   挑選期 2014-01-01～2020-12-31、驗證期 2021-01-01～2026-06-30（2026-07-01 起是 repo 的封存期，預設不用）。
@@ -46,6 +49,8 @@ FULL = (D(2014, 1, 1), D(2100, 1, 1))
 CRASH = [("2015", D(2015, 4, 1), D(2015, 9, 30)), ("2018", D(2018, 1, 1), D(2018, 12, 31)),
          ("2020", D(2020, 1, 1), D(2020, 4, 30)), ("2022", D(2022, 1, 1), D(2022, 12, 31))]
 SPLIT_FIX_BEFORE = D(2014, 1, 1)
+# 2025-06-11～06-17 0050 因 1 拆 4 停止交易，Yahoo 給開高低收相同的假K棒 → 整段剔除（不能成交、也不算進 200 日線與連 N 天）
+HALT = (D(2025, 6, 11), D(2025, 6, 17))
 
 
 # ============================================================================ 資料
@@ -74,6 +79,7 @@ def load():
     ds, o, c = [], [], []
     for d, op, cl, _ in J["rows"]:
         d = D.fromisoformat(d)
+        if HALT[0] <= d <= HALT[1]: continue
         k = 4.0 if d < SPLIT_FIX_BEFORE else 1.0
         ds.append(d); o.append(op / k); c.append(cl / k)
     div = {}
@@ -228,7 +234,8 @@ def stats(ds, sim, dca):
     for k, a, b in CRASH:
         if vals[0][0] <= a and vals[-1][0] >= b:
             crash[k] = mdd(nav, a, b)
-    return dict(ret=ret, mdd=mdd(nav), acct_mdd=mdd(vals) if dca else None, sw=nsw, wash=wash, crash=crash,
+    twr = ((nav[-1][1] / nav[0][1]) ** (1 / yrs) - 1) * 100
+    return dict(ret=ret, twr=twr, mdd=mdd(nav), acct_mdd=mdd(vals) if dca else None, sw=nsw, wash=wash, crash=crash,
                 yrs=yrs, d0=vals[0][0], d1=vals[-1][0], daily=[nav[i][1] / nav[i - 1][1] - 1 for i in range(1, len(nav))])
 
 
@@ -240,7 +247,7 @@ def boot_diff(a, b, yrs, block=63, n=2000, seed=7):
     for _ in range(n):
         ga = gb = 0.0; k = 0
         while k < L:
-            s = rnd.randrange(0, L - block)
+            s = rnd.randrange(0, L - block + 1)
             for j in range(s, min(s + block, s + L - k)):
                 ga += math.log1p(a[j]); gb += math.log1p(b[j])
             k += block
@@ -304,7 +311,7 @@ def fmt_table(res, title):
     for name, _, dca in RULES:
         s = res[name]
         cr = "/".join(("%.0f" % s["crash"][k]) if k in s["crash"] else "—" for k, _, _ in CRASH)
-        extra = "（定額報酬＝IRR；帳戶含新投入最大回落 %.0f%%）" % s["acct_mdd"] if dca else ""
+        extra = ("（IRR，不可跟一次投入比；時間加權年化 %.1f%%；帳戶含新投入最大回落 %.0f%%）" % (s["twr"], s["acct_mdd"])) if dca else ""
         print("CORE %-14s %7.1f %7.1f %5d %4d  %s %s" % (name, s["ret"], s["mdd"], s["sw"], s["wash"], cr, extra))
 
 

@@ -1196,6 +1196,11 @@ def render(title, M, evals, extra_note="", mode="daily"):
                 pct_html(M["w_avg"]), "、".join("%s %s" % (n, pct_html(p)) for _, n, _, p in M["weights"])))
         P.append("<div>漲停／跌停家數<br><span class='big'><span class='up'>%d</span> / <span class='dn'>%d</span></span></div>" % (M["n_lu"], M["n_ld"]))
         P.append("</div><p><b>建議：</b>%s</p>" % h(M["advice"]))
+        if st == "多頭" and M.get("taiex") and M.get("taiex_ma60") and M["taiex"] < M["taiex_ma60"]:
+            P.append("<p class='small'><b>⚠ 指數還在季線下</b>（%s，季線 %s）。大盤判斷是計分制：指數在月線、季線之上各 +1、之下各 −1，"
+                     "4 大權值股平均漲超過 1%% +1、漲停家數遠多於跌停 +1，滿 2 分算多頭。今天是靠權值股和漲停家數撐到多頭，"
+                     "不是站回季線；這種多頭比較容易隔天又變回震盪。下面的「轉多預警」是另一個比較慢的指標，兩者不一定同時成立。</p>" % (
+                         fmt(M["taiex"]), fmt(M["taiex_ma60"])))
         if st in REGIME:
             P.append("<p style='font-size:17px'><b>🧭 現在%s</b></p><p class='small'>%s</p>" % (h(REGIME[st][0]), h(bt_regime_note(st))))
         for n in M["notes"]:
@@ -2412,6 +2417,9 @@ def strategy_html(M):
     P = ["<h2 id='strategy'>本週機制（每週六自動優化）</h2><div class='card'>"]
     if OPT_WRITE_PAUSED:
         P.append("<p class='ex'><b>⏸ %s</b>。週六的優化照跑但不更新下面的參數；緊急煞車暫停滿 %d 個交易日會自動恢復（不必等寫入新參數）。</p>" % (html.escape(OPT_WRITE_PAUSED), BRAKE_COOL))
+        P.append("<p class='small'><b>⚠ 下面各盤的勝率是參數最後更新那天（%s）的回測口徑，不能和之後的數字直接比。</b>"
+                 "12/20 修正了日K事後回溯調整造成的假成交，多頭「確定買得到」重算後是 51 筆、勝率 57%%、平均每筆 +0.01%%，"
+                 "比同期持有 0050 每筆少約 0.28 個百分點，短線沒有贏 0050。%s。</p>" % (h(str((STRAT or {}).get("updated", "12/16"))), h(BT_CAVEAT)))
     if not STRAT:
         P.append("<p>還沒有自動優化的結果，先用固定規則：分數 45 分以上、今天收漲停、連續漲停不超過 3 根、隔天 +6%% 停利；多頭正常做、震盪減量、空頭不買。</p></div>")
         return "".join(P)
@@ -2842,7 +2850,7 @@ def turn_html(T, state):
     P = ["<h2 id='turn'>轉多預警</h2><div class='card'><p>%s</p><div class='lst'>" % head]
     for a, b, c in rows:
         P.append("<div><span><b>%s %s</b><br><span class='small'>%s</span></span></div>" % (a, h(b), h(c)))
-    P.append("</div><details><summary>依據（2013～2026 回測，12/16 第二版，經獨立檢查）</summary><p class='small'>模型的多頭要指數站上月線和季線，13 年來底部之後平均 17～20 天才確認，指數已漲 12～15%。"
+    P.append("</div><details><summary>依據（2013～2026 回測，12/16 第二版，經獨立檢查）</summary><p class='small'>這份研究把「模型的多頭」簡化成指數站上月線和季線（實際模型是計分制，權值股大漲、漲停家數多時，季線下也可能算多頭）；照這個定義，13 年來底部之後平均 17～20 天才確認，指數已漲 12～15%。"
              "「月線下 20 個交易日以上、之後第一次站回月線」13 年出現 15 次，已滿 20 天的 14 次中 13 次上漲（2013-20：9 次全漲；2021-26：5 次漲 4 次），平均比模型早約 13 天，12 個轉折點抓到 7 個。"
              "<b>要注意</b>：樣本少，20 天這個門檻是看過全部資料才挑的；月線下 15～19 天就站回的只有約 41% 上漲、5～15 天約 66～68%、30 天 83%，很不穩定。"
              "考慮樣本少打折後（Wilson 下界）約 69%，任意一天 20 天後上漲的機率本來就有 62%，優勢沒有看起來那麼大。"

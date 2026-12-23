@@ -138,6 +138,11 @@ def load(years=None):
                         checks.append((code, d, e[2], m, pm))
                     elif plim and plim[0] == gi[d] - 1:
                         checks.append((code, d, e[2] + "／漲跌停中點", m, lastc / ((plim[1] + plim[2]) / 2)))
+                elif pm is None and abs(c / lastc - 1) > (0.10 if d >= D(2015, 6, 1) else 0.07) + 0.01:
+                    # 參考價不明（X 不比價／停牌後恢復），公告裡也沒有，收盤又超過漲跌幅限制：多半是 2011 年以前沒有公告表的減資。
+                    # 標成斷點：倍數設成讓還原價前後相等（假設價值不變），研究時回看期間含斷點的股票不選
+                    m, src = lastc / c, "break"
+                    gaps.append((code, d, mk, lastc, c))
                 elif lasti != gi[d] - 1 and (pm is None or abs(pm - 1) <= 0.10):
                     # 前一個交易日沒成交：櫃買／證交所這時的參考價不一定是最後收盤（實測只有冷門股、差 1～2 檔），
                     # 也不在除權息／減資公告裡 → 視為沒有事件。差超過 10%（例如停牌分割、減資後恢復交易）仍當事件（src＝price）。
@@ -244,8 +249,10 @@ def gate1():
     gc = [g for g in gaps if is_common(g[0])]
     P("\n**缺口**（X 不比價或沒有漲跌值、又不在官方公告裡，只能假設沒有除權息）：普通股 %d 個股票日。依年份：%s。" % (
         len(gc), "、".join("%s:%d" % kv for kv in sorted(Counter(str(g[1].year) for g in gc).items()))))
-    big = [g for g in gc if abs(g[4] / g[3] - 1) > 0.11]
-    P("其中當天收盤和前收差超過 11%%（可能是漏掉的減資／分割）%d 個：%s\n" % (len(big), "、".join("%s %s %.2f→%.2f" % (g[0], g[1], g[3], g[4]) for g in big[:30])))
+    brk = [(code, d) for code, s in S.items() if is_common(code) for d, src in zip(s["d"], s["src"]) if src == "break"]
+    P("其中收盤超過漲跌幅限制、標成**斷點**（價值不變、研究時回看期間含斷點不選）%d 個；依年份：%s；例：%s\n" % (
+        len(brk), "、".join("%s:%d" % kv for kv in sorted(Counter(str(b[1].year) for b in brk).items())),
+        "、".join("%s %s" % (b[0], b[1]) for b in brk[:25])))
     # 3 跳動檢查：還原後單日漲跌超過漲跌幅限制
     P("## 3. 還原後還超過漲跌幅限制的日子（可能是沒還原到的事件）\n")
     jumps = []
@@ -253,11 +260,11 @@ def gate1():
         if not is_common(code):
             continue
         prev, n = None, 0
-        for d, c, tr in zip(s["d"], s["c"], s["tr"]):
+        for d, c, tr, src in zip(s["d"], s["c"], s["tr"], s["src"]):
             if tr is None:
                 continue
             n += 1
-            if prev is not None and n > 6:
+            if prev is not None and n > 6 and src != "break":
                 lim = 0.10 if d >= D(2015, 6, 1) else 0.07
                 r = tr / prev - 1
                 if abs(r) > lim + 0.012:

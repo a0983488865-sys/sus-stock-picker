@@ -1,6 +1,6 @@
 name: 研究：波段（抓全市場日K）
 # 研究用（tools/swing_fetch.py）：只在 claude/swing-alpha-1223 分支觸發。逐年抓證交所／櫃買每日全市場收盤行情
-# 和除權息／減資／面額變更公告，存回這個分支。一次只跑一年（max-parallel 1），每個網站請求間隔 ≥4 秒。不動網站、不寫 main。
+# 和除權息／減資／面額變更公告，存回這個分支。同時最多兩年（max-parallel 2，各自一台機器），每個網站請求間隔 ≥4 秒。不動網站、不寫 main。
 on:
   push:
     branches: ["claude/swing-alpha-1223"]
@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
-      max-parallel: 1
+      max-parallel: 2
       fail-fast: false
       matrix:
         year: ${{ fromJson(needs.plan.outputs.years) }}

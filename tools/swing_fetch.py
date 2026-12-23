@@ -42,7 +42,7 @@ def get(url, host, tries=5, timeout=60, backoff=10):
             return json.loads(raw.decode("utf-8-sig", errors="replace").strip())
         except Exception as e:
             err = e
-            time.sleep(min(120, backoff * (i + 1) ** 2))   # 退避：10、40、90、120 秒…
+            time.sleep((2, 10, 30, 60, 120)[min(i, 4)] * backoff / 10)   # 退避：2、10、30、60、120 秒（回應被截斷多半重試一次就好）
     raise RuntimeError("讀取失敗 %s：%s" % (url, err))
 
 

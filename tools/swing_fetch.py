@@ -224,7 +224,7 @@ def fetch_year(y, force=False):
         log("  缺：", m)
 
 
-def refresh_tpex(y):
+def refresh_tpex(y, sat=True):
     """修補舊程式抓的年份：(1) 補週六補班交易日；(2) 櫃買列沒有次日漲跌停價欄位的日子重抓櫃買"""
     fn = os.path.join(RAW, "%d.jsonl.gz" % y)
     with gzip.open(fn, "rt", encoding="utf-8") as f:
@@ -233,7 +233,7 @@ def refresh_tpex(y):
     have = {j["d"] for j in lines}
     d, end = datetime.date(y, 1, 1), min(datetime.date(y, 12, 31), datetime.date.today() - datetime.timedelta(days=1))
     while d <= end:
-        if d.weekday() == 5 and d.isoformat() not in have:
+        if sat and d.weekday() == 5 and d.isoformat() not in have:
             try:
                 tw, n1 = twse_day(d)
             except Exception as e:
@@ -273,8 +273,9 @@ if __name__ == "__main__":
     ap.add_argument("--year", type=int, required=True)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--tpex-only", action="store_true")
+    ap.add_argument("--no-sat", action="store_true")
     a = ap.parse_args()
     if a.tpex_only:
-        refresh_tpex(a.year)
+        refresh_tpex(a.year, sat=not a.no_sat)
     else:
         fetch_year(a.year, a.force)

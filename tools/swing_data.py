@@ -138,9 +138,9 @@ def load(years=None):
                         checks.append((code, d, e[2], m, pm))
                     elif plim and plim[0] == gi[d] - 1:
                         checks.append((code, d, e[2] + "／漲跌停中點", m, lastc / ((plim[1] + plim[2]) / 2)))
-                elif lasti != gi[d] - 1:
+                elif lasti != gi[d] - 1 and (pm is None or abs(pm - 1) <= 0.10):
                     # 前一個交易日沒成交：櫃買／證交所這時的參考價不一定是最後收盤（實測只有冷門股、差 1～2 檔），
-                    # 也不在除權息／減資公告裡 → 視為沒有事件
+                    # 也不在除權息／減資公告裡 → 視為沒有事件。差超過 10%（例如停牌分割、減資後恢復交易）仍當事件（src＝price）。
                     src = "notrade"
                 elif pm is not None:
                     m = pm
@@ -304,7 +304,7 @@ def gate1():
     try:
         sys.path.insert(0, HERE)
         from sus_model import fetch_0050_adj
-        yah = fetch_0050_adj("max")
+        yah = fetch_0050_adj("20y")     # Yahoo 每日還原收盤（2009 起）
     except Exception as e:
         P("Yahoo 還原收盤抓不到（%s），略過外部比對。\n" % str(e)[:80])
     if s:

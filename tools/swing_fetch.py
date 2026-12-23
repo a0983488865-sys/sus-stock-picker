@@ -14,19 +14,21 @@
   python tools/swing_fetch.py --year 2015 --force  已有檔案也重抓
 """
 import os, sys, re, json, gzip, time, datetime, argparse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(HERE, "research", "swing", "raw")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 PACE = 4.0
 _last = {}
+POOL = ThreadPoolExecutor(max_workers=2)
 
 
 def log(*a):
     print(*a, flush=True)
 
 
-def get(url, host, tries=6, timeout=60):
+def get(url, host, tries=5, timeout=60, backoff=10):
     err = None
     for i in range(tries):
         w = _last.get(host, 0) + PACE - time.time()
@@ -40,7 +42,7 @@ def get(url, host, tries=6, timeout=60):
             return json.loads(raw.decode("utf-8-sig", errors="replace").strip())
         except Exception as e:
             err = e
-            time.sleep(min(120, 10 * (i + 1) ** 2))   # 退避：10、40、90、120 秒…
+            time.sleep(min(120, backoff * (i + 1) ** 2))   # 退避：10、40、90、120 秒…
     raise RuntimeError("讀取失敗 %s：%s" % (url, err))
 
 
@@ -116,7 +118,7 @@ def events(y):
                      ("tw_cut", "https://www.twse.com.tw/rwd/zh/reducation/TWTAUU?startDate=%s&endDate=%s&response=json"),
                      ("tw_par", "https://www.twse.com.tw/rwd/zh/change/TWTB8U?startDate=%s&endDate=%s&response=json")):
         try:
-            j = get(url % (a, b), "twse")
+            j = get(url % (a, b), "twse", tries=3, backoff=5)
             out[key] = dict(fields=j.get("fields"), data=j.get("data") or [])
         except Exception as e:
             out[key] = dict(error=str(e)[:200])
@@ -124,7 +126,7 @@ def events(y):
         rows, fields, errs = [], None, []
         for q0, q1 in (("01/01", "03/31"), ("04/01", "06/30"), ("07/01", "09/30"), ("10/01", "12/31")):
             try:
-                j = get("https://www.tpex.org.tw/www/zh-tw/bulletin/%s?startDate=%d/%s&endDate=%d/%s&response=json" % (path, y, q0, y, q1), "tpex")
+                j = get("https://www.tpex.org.tw/www/zh-tw/bulletin/%s?startDate=%d/%s&endDate=%d/%s&response=json" % (path, y, q0, y, q1), "tpex", tries=3, backoff=5)
                 for t in j.get("tables") or []:
                     fields = t.get("fields") or fields
                     rows += [[re.sub(r"<table>.*", "", str(x)) for x in r] for r in (t.get("data") or [])]
@@ -145,23 +147,27 @@ def fetch_year(y, force=False):
     lines, names, days, miss = [], {}, 0, []
     while d <= end:
         if d.weekday() < 5:
+            # 兩個網站同時抓（各自仍然每 PACE 秒最多一次）
+            f1, f2 = POOL.submit(twse_day, d), POOL.submit(tpex_day, d)
             try:
-                tw, n1 = twse_day(d)
+                tw, n1 = f1.result()
             except Exception as e:
                 tw, n1 = None, {}
                 miss.append((d.isoformat(), "TW", str(e)[:120]))
-            if tw:
-                try:
-                    two, n2 = tpex_day(d)
-                except Exception as e:
-                    two, n2 = None, {}
+            try:
+                two, n2 = f2.result()
+            except Exception as e:
+                two, n2 = None, {}
+                if tw:
                     miss.append((d.isoformat(), "TWO", str(e)[:120]))
+            if tw:
                 names.update(n1); names.update(n2)
                 lines.append(json.dumps(dict(d=d.isoformat(), TW=tw, TWO=two), ensure_ascii=False, separators=(",", ":")))
                 days += 1
                 if days % 20 == 0:
                     log("  %s：%d 天（上市 %d、上櫃 %s 檔；%.0f 秒）" % (d, days, len(tw), len(two) if two is not None else "缺", time.time() - t0))
         d += datetime.timedelta(days=1)
+    log("%d 行情完成：%d 天（%.0f 秒），開始抓事件公告" % (y, days, time.time() - t0))
     ev = events(y)
     tmp = fn + ".tmp"
     with gzip.open(tmp, "wt", encoding="utf-8") as f:

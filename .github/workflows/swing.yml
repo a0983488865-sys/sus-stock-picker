@@ -30,7 +30,7 @@ jobs:
   fetch:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       max-parallel: 1
       fail-fast: false
@@ -48,6 +48,8 @@ jobs:
         env:
           TZ: Asia/Taipei
         run: |
+          git pull -q origin claude/swing-alpha-1223 || true
+          if [ -f research/swing/raw/${{ matrix.year }}.jsonl.gz ]; then echo "已經有了（沙盒或之前抓的），略過"; exit 0; fi
           F=""
           python3 -c "import json,sys; sys.exit(0 if ${{ matrix.year }} in json.load(open('research/swing/fetch_request.json')).get('force',[]) else 1)" && F="--force"
           python tools/swing_fetch.py --year ${{ matrix.year }} $F

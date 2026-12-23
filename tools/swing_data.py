@@ -200,6 +200,9 @@ def gate1():
         P("| %d | %d | %d | %d | %d | %d | %d |" % (y, len(dy), tw[len(tw) // 2], two[len(two) // 2], miss_two.get(str(y), 0), act, gone))
     tot = len(first_seen); still = sum(1 for c in last_seen if last_seen[c] >= end - datetime.timedelta(days=20))
     P("\n普通股合計 %d 檔，其中最近 20 天內還有交易 %d 檔、之前就消失（下市、合併、轉成其他代號）%d 檔（%.0f%%）。\n" % (tot, still, tot - still, (tot - still) * 100 / tot))
+    thin = [d for d in dates if byday[d]["TWO"] < 300 or byday[d]["TW"] < 500]
+    if thin:
+        P("上市 <500 或上櫃 <300 檔的日子 %d 天（多半是櫃買舊資料沒有）：%s ～ %s；例：%s\n" % (len(thin), thin[0], thin[-1], "、".join(str(d) for d in thin[:8])))
     if meta["missing"]:
         P("抓取失敗的日子（每列：日期、市場、原因）：%s\n" % "; ".join("%s %s" % (m[0], m[1]) for m in meta["missing"][:40]))
     # 2 還原事件

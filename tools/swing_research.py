@@ -147,18 +147,18 @@ class Lab:
             return None
         d_i = self.dates[i]
         up, _ = limits(self.REF[i, picks], d_i)
-        res, daily = [], []
+        res, daily, slots = [], [], []   # slots：每一格（代號索引、報酬、實際出場日），補充分析用
         days = list(range(i, e))
         stats = dict(unfilled=0, locked=0, deferred=0, delisted=0, halted=0, brk=0)
         for k, j in enumerate(picks):
             o = self.O[i, j]
             if np.isnan(o):
                 stats["unfilled"] += 1; stats["halted"] += 1
-                res.append(0.0); daily.append(np.ones(len(days))); continue
+                res.append(0.0); daily.append(np.ones(len(days))); slots.append((int(j), 0.0, None)); continue
             lockup = o >= up[k] - 1e-9 if lock == "open" else (o >= up[k] - 1e-9 and self.H[i, j] <= o + 1e-9 and self.C[i, j] >= up[k] - 1e-9)
             if lockup:
                 stats["unfilled"] += 1; stats["locked"] += 1
-                res.append(0.0); daily.append(np.ones(len(days))); continue
+                res.append(0.0); daily.append(np.ones(len(days))); slots.append((int(j), 0.0, None)); continue
             ent = self.TRO[i, j] * (1 + BUY_COST)
             x = e
             exitv = None
@@ -181,6 +181,7 @@ class Lab:
                     return None           # 資料結束時還賣不掉：這一期不完整，不算
             r = exitv * (1 - SELL_COST) / ent - 1
             res.append(r)
+            slots.append((int(j), float(r), int(x)))
             tr = self.TR[i:e, j].copy()
             for q in range(1, len(tr)):
                 if np.isnan(tr[q]): tr[q] = tr[q - 1]
@@ -194,7 +195,7 @@ class Lab:
         b = self.j50
         r_b = self.TRO[e, b] / self.TRO[i, b] - 1
         bd = self.TR[i:e, b] / self.TRO[i, b]
-        return dict(t=t, i=i, e=e, hold=hold, d0=self.dates[i], d1=self.dates[e], r=r_p, rb=float(r_b), x=r_p - float(r_b),
+        return dict(slots=slots, t=t, i=i, e=e, hold=hold, d0=self.dates[i], d1=self.dates[e], r=r_p, rb=float(r_b), x=r_p - float(r_b),
                     curve=list(dv) + [1 + r_p], bcurve=list(bd) + [1 + r_b], n=n, **stats)
 
     def run_fixed(self, h, hold, start, **kw):
@@ -331,7 +332,7 @@ def main():
         dv = Sd.get("mean_x20") is not None and Sd["mean_x20"] > 0
         ok = a and b and c and dv
         verdict[h] = ok
-        R[h] = dict(summary=S, delist_zero=Sd, oneword=Sl, insample=insample, unclean=summarize(dirty),
+        R[h] = dict(summary=S, delist_zero=Sd, oneword=Sl, insample=insample,
                     choice={str(k): v for k, v in choice.items()}, pass_=dict(a=a, b=b, c=c, d=dv, all=ok),
                     years={})
         yrs = {}
@@ -400,12 +401,8 @@ def main():
         for H, S in R[h]["insample"].items():
             if S.get("n"):
                 P("| %s | %d | %d | %s | %s | %s | %s | %s | %s |" % (h, H, S["n"], pct(S["mean_x20"]), pct(S["lb95"]), pct(S["cagr"], 1), pct(S["cagr_b"], 1), pct(S["mdd"], 1), pct(S["mdd_b"], 1)))
-    P("\n## 3. %s 以後（不是乾淨的考試：別的研究已經看過這段資料，只列參考）\n" % CLEAN_END)
-    P("| 假設 | 期數 | 每期淨報酬 | 同期 0050 | 每 20 日超額 |")
-    P("|---|---|---|---|---|")
-    for h in R:
-        S = R[h]["unclean"]
-        P("| %s | %d | %s | %s | %s |" % (h, S.get("n", 0), pct(S.get("mean_r")), pct(S.get("mean_rb")), pct(S.get("mean_x20"))))
+    P("\n## 3. %s 以後\n" % CLEAN_END)
+    P("封存期（holdout.py）不打開：這份報告不列 2026-07-01 以後出場的期的成績（2026-12-23 執行長審核要求）。")
     open(os.path.join(HERE, "research", "swing", "report_body.md"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
     def clean_json(o):

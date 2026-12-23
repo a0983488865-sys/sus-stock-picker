@@ -244,6 +244,7 @@ def refresh_tpex(y, sat=True):
                 lines.append(dict(d=d.isoformat(), TW=tw, TWO=[[0]]))     # 櫃買下面重抓
                 log("  %s 週六有交易（補班日）" % d)
         d += datetime.timedelta(days=1)
+    changed = len(lines) != len(have)
     lines.sort(key=lambda j: j["d"])
     lines.append(tail)
     t0 = time.time()
@@ -252,6 +253,7 @@ def refresh_tpex(y, sat=True):
             continue
         if j.get("TWO") and all(len(r) >= 10 for r in j["TWO"]):
             continue
+        changed = True
         try:
             two, n2 = tpex_day(datetime.date.fromisoformat(j["d"]))
             j["TWO"] = two
@@ -260,6 +262,9 @@ def refresh_tpex(y, sat=True):
             tail.setdefault("missing", []).append((j["d"], "TWO", str(e)[:120]))
         if k % 40 == 0:
             log("  %s（%.0f 秒）" % (j["d"], time.time() - t0))
+    if not changed:
+        log("%d 不用修補" % y)
+        return
     tmp = fn + ".tmp"
     with gzip.open(tmp, "wt", encoding="utf-8") as f:
         for j in lines:

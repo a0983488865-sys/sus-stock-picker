@@ -619,6 +619,29 @@ def daily_upto(sym, mis_q, sd, label, rng="1y", adj=False):
             log("⚠ 補 %s 失敗：%s" % (label, str(e)[:60]))
     return bars
 
+TAIEX_HIST = "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?date=%s01&response=json"
+
+def fill_taiex_gaps(bars, months=4):
+    """Yahoo 加權指數日K 偶爾中間缺一天（12/23 實測缺 12/22，漲跌幅變成跨兩天、月線下天數少一天）。
+    用證交所官方歷史補最近幾個月缺的日子；只補「第一根和最後一根之間」的，不會加進清單日期之後的資料。抓不到就維持原樣並警告。"""
+    if len(bars) < 2:
+        return bars
+    end = bars[-1]["d"]; have = {b["d"] for b in bars}; add = []
+    y, mo = end.year, end.month
+    for _ in range(months):
+        try:
+            j = http_json(TAIEX_HIST % ("%d%02d" % (y, mo)), tries=2)
+            for x in j.get("data") or []:
+                d = roc_to_date(x[0]); o, hi, lo, c = [num(v) for v in x[1:5]]
+                if d and c and bars[0]["d"] < d < end and d not in have:
+                    have.add(d); add.append(dict(d=d, o=o or c, h=hi or c, l=lo or c, c=c, v=0))
+        except Exception as e:
+            log("⚠ 加權指數 %d-%02d 官方歷史抓不到，沒辦法檢查有沒有缺日：%s" % (y, mo, str(e)[:60]))
+        y, mo = (y, mo - 1) if mo > 1 else (y - 1, 12)
+    if add:
+        log("加權指數：Yahoo 缺 %s，已用證交所官方收盤補上" % "、".join("%s（%s）" % (b["d"], fmt(b["c"])) for b in sorted(add, key=lambda b: b["d"])))
+    return sorted(bars + add, key=lambda b: b["d"])
+
 WEIGHTS = [("2330", "台積電"), ("2454", "聯發科"), ("2317", "鴻海"), ("2382", "廣達")]
 
 def market_state(snap):
@@ -634,7 +657,7 @@ def market_state(snap):
         sd = max([x.get("date") for x in snap.values() if x.get("date")] or [None])
         M["snap_date"] = sd
         # 只用到行情日期為止；Yahoo 缺那一天就用證交所即時行情補（見 daily_upto）
-        bars = daily_upto("%5ETWII", "tse_t00.tw", sd, "加權指數")
+        bars = fill_taiex_gaps(daily_upto("%5ETWII", "tse_t00.tw", sd, "加權指數"))
         cl = [b["c"] for b in bars]
         M["taiex_date"] = bars[-1]["d"]
         M["taiex"] = cl[-1]; M["taiex_pct"] = (cl[-1] / cl[-2] - 1) * 100
@@ -2423,8 +2446,8 @@ def strategy_html(M):
         P.append("<div style='margin:8px 0;padding:8px 10px;border-radius:8px;background:%s'><b class='state-%s'>%s</b>%s　%s<div class='small'>%s</div><div class='small'>%s</div></div>" % (
             "#fff8e1" if st == st_now else "#f6f7f9", st, st, "（今天）" if st == st_now else "", h(how), stats,
             h(S_.get("why") or ("書上規則：空頭只賣不買" if st == "空頭" else "")) + (
-                ("<br>做空試跑（S 組，每週六檢討）：%s" % h(("%d 筆、勝率 %s%%、平均 %+.2f%%，" % (STRAT["short"]["n"], STRAT["short"]["win"], STRAT["short"]["avg"])
-                                                       if STRAT["short"].get("n") else "") + STRAT["short"]["why"])) if st == "空頭" and STRAT.get("short") else "")))
+                ("<br>做空試跑（S 組，每週六檢討；這是 %s 檢討時的數字，最新看計分板）：%s" % (h(str(STRAT.get("updated") or "上次")), h(("%d 筆、勝率 %s%%、平均 %+.2f%%，" % (STRAT["short"]["n"], STRAT["short"]["win"], STRAT["short"]["avg"])
+                                                       if STRAT["short"].get("n") else "") + STRAT["short"]["why"]))) if st == "空頭" and STRAT.get("short") else "")))
     mon = STRAT.get("monthly") or {}
     months = sorted(set(m for st in mon for m in mon[st]))[-12:]
     if months:
@@ -2454,7 +2477,8 @@ def core_html(M, led):
     except Exception as ex:
         log("⚠ 0050 核心資料失敗：%s" % str(ex)[:60]); CORE_STATE.clear(); return ""
     above = m200 is not None and p >= m200
-    SA = (led or {}).get("summaryA", {}) or {}
+    # 真錢門檻和計分板（SB_GATE）同一個算法：只算確定買得到的；收盤鎖漲停、多半排隊買不到的不算
+    SA = ((led or {}).get("summarySure") or {}).get("A") or {}
     n = SA.get("n", 0)
     ok = n >= 20 and SA["win"] * 100 / n >= 60 and SA["avg"] > 1
     st = M.get("state")
@@ -2464,7 +2488,7 @@ def core_html(M, led):
             % (format(SAT_CAP, ","), format(SAT_POS["多頭"], ","), SAT_MAXN, format(SAT_POS["震盪"], ","), SAT_MAXN))
     today_amt = SAT_POS.get(st, 0)
     if not ok:
-        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，目前 %d 筆），最多用零股試單。達標後：%s" % (n, plan)
+        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，只算確定買得到的，目前 %d 筆），最多用零股試單。達標後：%s" % (n, plan)
     elif st == "多頭":
         sat = "今天大盤多頭：可以出手，每檔約 %s 元、最多 %d 檔，買「買進候選」做尾盤隔日沖。%s" % (format(today_amt, ","), SAT_MAXN, plan)
     elif st == "震盪":

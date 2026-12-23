@@ -97,9 +97,20 @@ def load(years=None):
                 for mk in ("TW", "TWO"):
                     for r in j.get(mk) or []:
                         r = list(r) + [None] * (10 - len(r))
+                        if len(r) < 8:
+                            continue
+                        for q in (1, 2, 3, 4):           # 櫃買舊資料沒成交時收盤寫 0.00
+                            if r[q] is not None and r[q] <= 0:
+                                r[q] = None
                         raw[r[0]].append((d, mk) + tuple(r[1:10]))
-    ev = load_events()
     alld = sorted(set(dates)); gi = {d: i for i, d in enumerate(alld)}
+    # 公告日期剛好停市（颱風假等）：事件套到下一個交易日
+    import bisect
+    ev = {}
+    for (code, d), v in load_events().items():
+        k = bisect.bisect_left(alld, d)
+        if k < len(alld):
+            ev.setdefault((code, alld[k]), v)
     S, gaps, checks = {}, [], []
     for code, rows in raw.items():
         rows.sort()

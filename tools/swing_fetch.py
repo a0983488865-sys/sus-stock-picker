@@ -149,7 +149,24 @@ def fetch_year(y, force=False):
     d, end = datetime.date(y, 1, 1), min(datetime.date(y, 12, 31), datetime.date.today() - datetime.timedelta(days=1))
     lines, names, days, miss = [], {}, 0, []
     while d <= end:
-        if d.weekday() < 5:
+        if d.weekday() == 5:
+            # 週六：以前有補班交易日（例如 2007-03-03），先問證交所，有資料才抓櫃買
+            try:
+                tw, n1 = twse_day(d)
+            except Exception as e:
+                tw, n1 = None, {}
+                miss.append((d.isoformat(), "TW", str(e)[:120]))
+            if tw:
+                try:
+                    two, n2 = tpex_day(d)
+                except Exception as e:
+                    two, n2 = None, {}
+                    miss.append((d.isoformat(), "TWO", str(e)[:120]))
+                names.update(n1); names.update(n2)
+                lines.append(json.dumps(dict(d=d.isoformat(), TW=tw, TWO=two), ensure_ascii=False, separators=(",", ":")))
+                days += 1
+                log("  %s 週六有交易（補班日）" % d)
+        elif d.weekday() < 5:
             # 兩個網站同時抓（各自仍然每 PACE 秒最多一次）
             f1, f2 = POOL.submit(twse_day, d), POOL.submit(tpex_day, d)
             try:
@@ -187,20 +204,39 @@ def fetch_year(y, force=False):
 
 
 def refresh_tpex(y):
-    """已抓好的年份只重抓櫃買（補次日漲跌停價欄位）"""
+    """修補舊程式抓的年份：(1) 補週六補班交易日；(2) 櫃買列沒有次日漲跌停價欄位的日子重抓櫃買"""
     fn = os.path.join(RAW, "%d.jsonl.gz" % y)
     with gzip.open(fn, "rt", encoding="utf-8") as f:
         lines = [json.loads(x) for x in f]
+    tail = lines.pop()
+    have = {j["d"] for j in lines}
+    d, end = datetime.date(y, 1, 1), min(datetime.date(y, 12, 31), datetime.date.today() - datetime.timedelta(days=1))
+    while d <= end:
+        if d.weekday() == 5 and d.isoformat() not in have:
+            try:
+                tw, n1 = twse_day(d)
+            except Exception as e:
+                tw, n1 = None, {}
+                tail.setdefault("missing", []).append((d.isoformat(), "TW", str(e)[:120]))
+            if tw:
+                tail["names"].update(n1)
+                lines.append(dict(d=d.isoformat(), TW=tw, TWO=[[0]]))     # 櫃買下面重抓
+                log("  %s 週六有交易（補班日）" % d)
+        d += datetime.timedelta(days=1)
+    lines.sort(key=lambda j: j["d"])
+    lines.append(tail)
     t0 = time.time()
     for k, j in enumerate(lines):
         if "d" not in j:
             continue
+        if j.get("TWO") and all(len(r) >= 10 for r in j["TWO"]):
+            continue
         try:
             two, n2 = tpex_day(datetime.date.fromisoformat(j["d"]))
             j["TWO"] = two
-            lines[-1]["names"].update(n2)
+            tail["names"].update(n2)
         except Exception as e:
-            lines[-1].setdefault("missing", []).append((j["d"], "TWO", str(e)[:120]))
+            tail.setdefault("missing", []).append((j["d"], "TWO", str(e)[:120]))
         if k % 40 == 0:
             log("  %s（%.0f 秒）" % (j["d"], time.time() - t0))
     tmp = fn + ".tmp"
@@ -208,7 +244,7 @@ def refresh_tpex(y):
         for j in lines:
             f.write(json.dumps(j, ensure_ascii=False, separators=(",", ":")) + "\n")
     os.replace(tmp, fn)
-    log("%d 櫃買重抓完成" % y)
+    log("%d 修補完成（週六補班日、櫃買次日漲跌停價）" % y)
 
 
 if __name__ == "__main__":

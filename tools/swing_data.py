@@ -10,7 +10,7 @@
 
 用法：python tools/swing_data.py --gate1   寫 research/swing/gate1_report.md
 """
-import os, sys, re, json, gzip, math, datetime, argparse
+import os, sys, re, json, gzip, math, time, datetime, argparse
 from collections import defaultdict, Counter
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,9 +109,9 @@ def load(years=None):
     ev = {}
     for (code, d), v in load_events().items():
         k = bisect.bisect_left(alld, d)
-        if k < len(alld):
+        if k < len(alld) and (alld[k] - d).days <= 10:
             ev.setdefault((code, alld[k]), v)
-    S, gaps, checks = {}, [], []
+    S, gaps, checks, rejected = {}, [], [], []
     for code, rows in raw.items():
         rows.sort()
         s = dict(mkt=[], d=[], o=[], h=[], l=[], c=[], v=[], ref=[], m=[], src=[], name=names.get(code, code))
@@ -132,12 +132,27 @@ def load(years=None):
                 pend = None
             if c is not None and lastc is not None:
                 pm = lastc / ref if ref else None
-                if e:
+                inband = lambda rf: rf and limit_prices(rf, d)[1] - 0.011 <= c <= limit_prices(rf, d)[0] + 0.011
+                if e and not inband(e[1]) and e[2].endswith("div"):
+                    # 公告的參考價和當天實際成交對不上（收盤超出用它算的漲跌停範圍），例如現金增資除權公告後沒照表交易：
+                    # 不採用公告；用「收盤−漲跌」，或當天成交還在前收的漲跌停範圍內就當沒有事件，都不行才標斷點
+                    rejected.append((code, d, e[2], lastc, e[1], c))
+                    e = None
+                    if pm is None and not inband(lastc):
+                        m, src = lastc / c, "break"
+                        gaps.append((code, d, mk, lastc, c))
+                    elif pm is not None and abs(pm - 1) > 1e-6:
+                        m, src = pm, "price"
+                    else:
+                        src = "rejected"
+                elif e:
                     m, src = e[0] / e[1], e[2]
                     if pm is not None:
                         checks.append((code, d, e[2], m, pm))
                     elif plim and plim[0] == gi[d] - 1:
                         checks.append((code, d, e[2] + "／漲跌停中點", m, lastc / ((plim[1] + plim[2]) / 2)))
+                elif src:
+                    pass
                 elif pm is None and abs(c / lastc - 1) > (0.10 if d >= D(2015, 6, 1) else 0.07) + 0.01:
                     # 參考價不明（X 不比價／停牌後恢復），公告裡也沒有，收盤又超過漲跌幅限制：多半是 2011 年以前沒有公告表的減資。
                     # 標成斷點：倍數設成讓還原價前後相等（假設價值不變），研究時回看期間含斷點的股票不選
@@ -181,7 +196,7 @@ def load(years=None):
         s["tr"] = tr
         S[code] = s
     # 事件日以外、參考價需要從前收推算的日子：補 ref
-    return alld, S, dict(names=names, missing=missing, events=ev, gaps=gaps, checks=checks)
+    return alld, S, dict(names=names, missing=missing, events=ev, gaps=gaps, checks=checks, rejected=rejected)
 
 
 def is_common(code):
@@ -194,6 +209,11 @@ DELISTED_SAMPLE = [("2384", "勝華"), ("6702", "復興航空"), ("3662", "樂�
 ACTION_SAMPLE = [("3073", D(2020, 1, 13), "減資"), ("3086", D(2020, 1, 13), "減資"), ("3557", D(2020, 1, 20), "減資"),
                  ("3682", D(2020, 1, 20), "減資"), ("8070", D(2020, 8, 17), "面額變更 10→1 元"), ("6531", D(2021, 10, 18), "面額變更"),
                  ("0050", D(2025, 6, 18), "分割 1 拆 4"), ("2330", None, "對照：配息"), ("5274", D(2020, 6, 4), "上櫃除息")]
+
+
+# 上市、上櫃各種產業、有配股／減資／分割的公司都抽一些（名單在看結果之前寫好）
+YAHOO_SAMPLE = ["2330", "2317", "2454", "2882", "1101", "2002", "2603", "2609", "3008", "2412", "1301", "2884",
+                "8070", "6531", "3557", "5274", "8299", "6488", "3105", "5347", "6147", "4105", "3293", "8069", "5483", "1565"]
 
 
 def gate1():
@@ -218,7 +238,7 @@ def gate1():
         first_seen[code], last_seen[code] = ds[0], ds[-1]
         for d, mk, c in zip(s["d"], s["mkt"], s["c"]):
             byday[d][mk] += 1
-    miss_two = Counter(m[0][:4] for m in meta["missing"] if m[1] == "TWO")
+    miss_two = Counter(m[0][:4] for m in meta["missing"] if m[1] == "TWO" and m[2] == "整天缺")
     end = dates[-1]
     for y in sorted({d.year for d in dates}):
         dy = [d for d in dates if d.year == y]
@@ -231,8 +251,12 @@ def gate1():
     thin = [d for d in dates if byday[d]["TWO"] < 300 or byday[d]["TW"] < 500]
     if thin:
         P("上市 <500 或上櫃 <300 檔的日子 %d 天（多半是櫃買舊資料沒有）：%s ～ %s；例：%s\n" % (len(thin), thin[0], thin[-1], "、".join(str(d) for d in thin[:8])))
-    if meta["missing"]:
-        P("抓取失敗的日子（每列：日期、市場、原因）：%s\n" % "; ".join("%s %s" % (m[0], m[1]) for m in meta["missing"][:40]))
+    now_miss = sorted({m[0] for m in meta["missing"] if m[2] == "整天缺"})
+    hist = sorted({(m[0], m[1]) for m in meta["missing"] if m[2] != "整天缺"})
+    dset = {str(d) for d in dates}
+    P("抓取時曾失敗的日子 %d 個（之後都已補抓成功的不算缺）：%s。**目前仍缺**：櫃買整天缺 %d 天%s；上市整天缺 %d 天%s。\n" % (
+        len(hist), "、".join("%s %s" % h for h in hist[:20]), len(now_miss), ("（" + "、".join(now_miss) + "）") if now_miss else "",
+        sum(1 for h in hist if h[1] == "TW" and h[0] not in dset), ""))
     # 2 還原事件
     ev, checks, gaps = meta["events"], meta["checks"], meta["gaps"]
     P("## 2. 還原因子：官方公告 vs 由「收盤−漲跌」推算\n")
@@ -246,6 +270,9 @@ def gate1():
     P("|---|---|---|---|---|")
     for c in sorted(checks, key=lambda c: -abs(math.log(c[3] / c[4])))[:10]:
         P("| %s | %s | %s | %.4f | %.4f |" % (c[0], c[1], c[2], c[3], c[4]))
+    rj = [r for r in meta["rejected"] if is_common(r[0])]
+    P("公告的參考價和當天實際成交對不上（收盤超出用公告參考價算的漲跌停範圍）、改用成交資料判斷的除權息事件：普通股 %d 個。例：%s\n" % (
+        len(rj), "、".join("%s %s（前收 %.2f、公告參考價 %.2f、收盤 %.2f）" % (r[0], r[1], r[3], r[4], r[5]) for r in rj[:8])))
     gc = [g for g in gaps if is_common(g[0])]
     P("\n**缺口**（X 不比價或沒有漲跌值、又不在官方公告裡，只能假設沒有除權息）：普通股 %d 個股票日。依年份：%s。" % (
         len(gc), "、".join("%s:%d" % kv for kv in sorted(Counter(str(g[1].year) for g in gc).items()))))
@@ -330,6 +357,46 @@ def gate1():
                 ya = yah.get(a[0]); yb = yah.get(py[-1][0])
                 yr = "%+.1f%%" % ((yb / ya - 1) * 100) if ya and yb else "-"
             P("| %d | %+.1f%% | %s |" % (y, r * 100, yr))
+    # 7 個股含息總報酬 vs Yahoo 還原收盤（抽樣，2014 年起 Yahoo 的配息資料才比較完整）
+    P("\n## 7. 抽樣個股：各年含息報酬 vs Yahoo 還原收盤（2014 起）\n")
+    try:
+        sys.path.insert(0, HERE)
+        from sus_model import YAHOO, http_json
+        tz = datetime.timezone(datetime.timedelta(hours=8))
+        rows, diffs = [], []
+        for code in YAHOO_SAMPLE:
+            s = S.get(code)
+            if not s:
+                continue
+            sym = "%s.%s" % (code, "TWO" if s["mkt"][-1] == "TWO" else "TW")
+            url = YAHOO.replace("includeAdjustedClose=false", "includeAdjustedClose=true").format(h=1, sym=sym, rng="15y", itv="1d")
+            try:
+                res = http_json(url, tries=2)["chart"]["result"][0]
+            except Exception:
+                continue
+            ya = {}
+            for t, a in zip(res.get("timestamp") or [], ((res.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []):
+                if a:
+                    ya[datetime.datetime.fromtimestamp(t, tz=tz).date()] = a
+            pts = [(d, tr) for d, tr in zip(s["d"], s["tr"]) if tr]
+            for y in range(2014, dates[-1].year + 1):
+                a = [x for x in pts if x[0].year < y]; b = [x for x in pts if x[0].year == y]
+                if not a or not b or a[-1][0] not in ya or b[-1][0] not in ya:
+                    continue
+                r1 = b[-1][1] / a[-1][1] - 1; r2 = ya[b[-1][0]] / ya[a[-1][0]] - 1
+                diffs.append(abs(r1 - r2)); rows.append((code, s["name"], y, r1, r2))
+            time.sleep(1)
+        n = len(diffs)
+        if n:
+            P("%d 檔、%d 個股票年；差距 <1 個百分點 %d 個（%.0f%%）、<3 個百分點 %d 個（%.0f%%）。差最多的 12 個：\n" % (
+                len({r[0] for r in rows}), n, sum(d < 0.01 for d in diffs), sum(d < 0.01 for d in diffs) * 100 / n,
+                sum(d < 0.03 for d in diffs), sum(d < 0.03 for d in diffs) * 100 / n))
+            P("| 代號 | 名稱 | 年 | 本資料 | Yahoo |")
+            P("|---|---|---|---|---|")
+            for r in sorted(rows, key=lambda r: -abs(r[3] - r[4]))[:12]:
+                P("| %s | %s | %d | %+.1f%% | %+.1f%% |" % (r[0], r[1], r[2], r[3] * 100, r[4] * 100))
+    except Exception as e:
+        P("Yahoo 比對失敗：%s" % str(e)[:100])
     open(os.path.join(HERE, "research", "swing", "gate1_report.md"), "w", encoding="utf-8").write("\n".join(out) + "\n")
     print("\n".join(out))
 

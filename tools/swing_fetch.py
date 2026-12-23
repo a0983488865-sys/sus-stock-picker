@@ -28,7 +28,7 @@ def log(*a):
     print(*a, flush=True)
 
 
-def get(url, host, tries=5, timeout=60, backoff=10):
+def get(url, host, tries=6, timeout=20, backoff=10):   # timeout 是「多久沒收到資料」：傳到一半卡住就早點重來
     err = None
     for i in range(tries):
         w = _last.get(host, 0) + PACE - time.time()

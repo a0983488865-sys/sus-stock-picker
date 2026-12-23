@@ -621,22 +621,28 @@ def daily_upto(sym, mis_q, sd, label, rng="1y", adj=False):
 
 TAIEX_HIST = "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?date=%s01&response=json"
 
-def fill_taiex_gaps(bars, months=4):
+def fill_taiex_gaps(bars, months=2):
     """Yahoo 加權指數日K 偶爾中間缺一天（12/23 實測缺 12/22，漲跌幅變成跨兩天、月線下天數少一天）。
-    用證交所官方歷史補最近幾個月缺的日子；只補「第一根和最後一根之間」的，不會加進清單日期之後的資料。抓不到就維持原樣並警告。"""
+    用證交所官方歷史補本月和上個月缺的日子（涵蓋漲跌幅和月線）；只補「第一根和最後一根之間」的，不會加進清單日期之後的資料。抓不到就維持原樣並警告；
+    盤中版 13:02 之後離下單時間很近，所以每次只等 8 秒、失敗一次就不再試。"""
     if len(bars) < 2:
         return bars
     end = bars[-1]["d"]; have = {b["d"] for b in bars}; add = []
     y, mo = end.year, end.month
     for _ in range(months):
         try:
-            j = http_json(TAIEX_HIST % ("%d%02d" % (y, mo)), tries=2)
+            j = http_json(TAIEX_HIST % ("%d%02d" % (y, mo)), tries=1, timeout=8)
+            if not j.get("data") and (y, mo) != (end.year, end.month):
+                raise RuntimeError("官方沒有回傳資料（%s）" % j.get("stat"))
+            if not j.get("data") and end.day > 1:
+                log("⚠ 加權指數 %d-%02d 官方歷史是空的，沒辦法檢查這個月有沒有缺日" % (y, mo))
             for x in j.get("data") or []:
                 d = roc_to_date(x[0]); o, hi, lo, c = [num(v) for v in x[1:5]]
                 if d and c and bars[0]["d"] < d < end and d not in have:
                     have.add(d); add.append(dict(d=d, o=o or c, h=hi or c, l=lo or c, c=c, v=0))
         except Exception as e:
             log("⚠ 加權指數 %d-%02d 官方歷史抓不到，沒辦法檢查有沒有缺日：%s" % (y, mo, str(e)[:60]))
+            break
         y, mo = (y, mo - 1) if mo > 1 else (y - 1, 12)
     if add:
         log("加權指數：Yahoo 缺 %s，已用證交所官方收盤補上" % "、".join("%s（%s）" % (b["d"], fmt(b["c"])) for b in sorted(add, key=lambda b: b["d"])))
@@ -2477,10 +2483,10 @@ def core_html(M, led):
     except Exception as ex:
         log("⚠ 0050 核心資料失敗：%s" % str(ex)[:60]); CORE_STATE.clear(); return ""
     above = m200 is not None and p >= m200
-    # 真錢門檻和計分板（SB_GATE）同一個算法：只算確定買得到的；收盤鎖漲停、多半排隊買不到的不算
-    SA = ((led or {}).get("summarySure") or {}).get("A") or {}
-    n = SA.get("n", 0)
-    ok = n >= 20 and SA["win"] * 100 / n >= 60 and SA["avg"] > 1
+    # 真錢門檻直接用計分板算好的結果（sb_sure＋SB_GATE），兩處不會各算各的
+    SB_ = build_scoreboard(led or {}, None, None, None)
+    n = next(g for g in SB_["groups"] if g["mode"] == "A")["main"]["n"]
+    ok = SB_["gate"]["passed"]
     st = M.get("state")
     CORE_STATE.update(core="above" if above else "below", p=p, m200=m200)
     CORE_STATE["sat"] = "cash" if (not ok or st not in ("多頭", "震盪")) else ("go" if st == "多頭" else "reduce")

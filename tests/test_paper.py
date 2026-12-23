@@ -112,7 +112,7 @@ check("缺 12/15 時用即時行情昨收補上", b_[-1]["d"] == D(2026, 12, 15)
 m.http_json = lambda url, tries=3, wait=1.0: dict(msgArray=[dict(d="20261215", z="36102.1", y="37028.2")])
 b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 15), "加權指數")
 check("即時行情就是 12/15 時用成交價補上", b_[-1]["d"] == D(2026, 12, 15) and b_[-1]["c"] == 36102.1)
-m.http_json = lambda url, tries=3, wait=1.0: (_ for _ in ()).throw(RuntimeError("offline"))
+m.http_json = lambda url, tries=3, wait=1.0, timeout=25: (_ for _ in ()).throw(RuntimeError("offline"))
 b_ = m.daily_upto("%5ETWII", "tse_t00.tw", D(2026, 12, 14), "加權指數")
 check("Yahoo 有那一天就不補、也不含之後的盤中K", b_[-1]["d"] == D(2026, 12, 14) and len(b_) == 2)
 
@@ -817,20 +817,24 @@ check("重算多次結果一樣", next(o for o in led2["orders"] if o["code"] ==
 _tb = [bar(D(2026, 12, 18), 1, 1, 1, 38437.38), bar(D(2026, 12, 21), 1, 1, 1, 39520.69), bar(D(2026, 12, 23), 1, 1, 1, 37271.13)]
 _of = {"data": [["115/12/21", "1", "1", "1", "39,520.69"], ["115/12/22", "39,224.14", "39,538.62", "38,549.58", "38,667.49"],
                 ["115/12/23", "1", "1", "1", "37,271.13"], ["115/12/24", "1", "1", "1", "99,999.00"]]}
-m.http_json = lambda url, tries=3, wait=1.0: _of if "202612" in url else {"data": []}
+m.http_json = lambda url, tries=3, wait=1.0, timeout=25: _of if "202612" in url else {"data": []}
 _g = m.fill_taiex_gaps(list(_tb))
 check("加權指數缺 12/22 會補上、漲跌幅 -3.61%", [b["d"].day for b in _g] == [18, 21, 22, 23] and round((_g[-1]["c"] / _g[-2]["c"] - 1) * 100, 2) == -3.61)
 check("補缺日不會加進清單日期當天之後的資料", _g[-1]["d"] == D(2026, 12, 23) and [b["d"].day for b in m.fill_taiex_gaps(_tb[:2])] == [18, 21])
-m.http_json = lambda url, tries=3, wait=1.0: (_ for _ in ()).throw(RuntimeError("offline"))
+m.http_json = lambda url, tries=3, wait=1.0, timeout=25: (_ for _ in ()).throw(RuntimeError("offline"))
 check("官方歷史抓不到時維持原資料", m.fill_taiex_gaps(list(_tb)) == _tb)
 
 # 真錢門檻：只用確定買得到的筆數，收盤鎖漲停的 A 單再多也不能開門
 m.daily_upto = lambda *a, **k: [bar(D(2026, 1, 1) + datetime.timedelta(days=i), 90, 90, 90, 90.0) for i in range(210)]
-_good = dict(n=25, win=20, avg=3.0); _zero = dict(n=0, win=0, avg=0.0)
-m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), dict(summaryA=_good, summarySure={"A": _zero}))
-check("只有鎖漲停的單達標 → 衛星仍放現金", m.CORE_STATE.get("sat") == "cash")
-m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), dict(summaryA=_good, summarySure={"A": _good}))
-check("確定買得到的達標 → 衛星才可出手", m.CORE_STATE.get("sat") == "go")
+def _gate(n, **kw):
+    os_ = [dict(d0="2026-12-10", d2="2026-12-11", code="G%d" % i, mode="A", st="closed", ret=3.0, **kw) for i in range(n)]
+    led_ = dict(orders=os_, updated="2026-12-23")
+    m.CORE_STATE.clear(); m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), led_)
+    return m.CORE_STATE.get("sat"), m.build_scoreboard(led_, None, None, None)["gate"]["passed"]
+check("只有鎖漲停的單達標 → 衛星仍放現金", _gate(25, qlu=True) == ("cash", False))
+check("鎖漲停但記了有成交、還沒判斷的單 → 也不開門", _gate(25, qlu=True, real=True) == ("cash", False) and _gate(25, qlu=None) == ("cash", False))
+check("確定買得到的達標 → 衛星才可出手，和計分板一致", _gate(25, qlu=False) == ("go", True) and _gate(19, qlu=False) == ("cash", False))
+check("帳本讀取失敗 → 衛星放現金", (m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), {}), m.CORE_STATE.get("sat"))[1] == "cash")
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

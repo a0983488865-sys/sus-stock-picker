@@ -1,0 +1,62 @@
+name: 研究：波段（抓全市場日K）
+# 研究用（tools/swing_fetch.py）：只在 claude/swing-alpha-1223 分支觸發。逐年抓證交所／櫃買每日全市場收盤行情
+# 和除權息／減資／面額變更公告，存回這個分支。一次只跑一年（max-parallel 1），每個網站請求間隔 ≥4 秒。不動網站、不寫 main。
+on:
+  push:
+    branches: ["claude/swing-alpha-1223"]
+    paths: ["tools/swing_fetch.py", ".github/workflows/swing.yml", "research/swing/fetch_request.json"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: swing-fetch
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/claude/swing-alpha-1223'
+    runs-on: ubuntu-latest
+    outputs:
+      years: ${{ steps.p.outputs.years }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          r = json.load(open("research/swing/fetch_request.json"))
+          todo = [y for y in r["years"] if y in r.get("force", []) or not os.path.exists("research/swing/raw/%d.jsonl.gz" % y)]
+          print("years=" + json.dumps(todo or [0]))
+          PY
+  fetch:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.plan.outputs.years) }}
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.year != 0
+      - uses: actions/setup-python@v5
+        if: matrix.year != 0
+        with:
+          python-version: "3.12"
+      - name: 抓 ${{ matrix.year }}
+        if: matrix.year != 0
+        env:
+          TZ: Asia/Taipei
+        run: |
+          F=""
+          python3 -c "import json,sys; sys.exit(0 if ${{ matrix.year }} in json.load(open('research/swing/fetch_request.json')).get('force',[]) else 1)" && F="--force"
+          python tools/swing_fetch.py --year ${{ matrix.year }} $F
+      - name: 存回分支
+        if: matrix.year != 0
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f research/swing/raw/${{ matrix.year }}.jsonl.gz research/swing/raw/events_${{ matrix.year }}.json
+          git diff --cached --quiet && exit 0
+          git commit -m "研究資料：全市場日K ${{ matrix.year }}（Actions run ${{ github.run_id }}）[skip ci]"
+          for i in 1 2 3 4 5; do git pull --rebase origin claude/swing-alpha-1223 && git push origin HEAD:claude/swing-alpha-1223 && break; sleep $((i*7)); done

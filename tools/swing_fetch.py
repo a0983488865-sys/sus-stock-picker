@@ -93,7 +93,7 @@ def tpex_day(d):
         f = [x.strip() for x in (t.get("fields") or [])]
         if not f or f[0] != "代號":
             continue
-        ix = {k: f.index(k) for k in ("收盤", "漲跌", "開盤", "最高", "最低", "成交股數") if k in f}
+        ix = {k: f.index(k) for k in ("收盤", "漲跌", "開盤", "最高", "最低", "成交股數", "次日漲停價", "次日跌停價") if k in f}
         for r in t.get("data") or []:
             code = str(r[0]).strip()
             if not keep(code):
@@ -106,7 +106,10 @@ def tpex_day(d):
             if c is not None and chg is not None:
                 ref = round(c - chg if raw.startswith("+") else c + chg if raw.startswith("-") else c, 4)
             flag = "" if ref is not None or c is None else "X"
-            rows.append([code, o, h, l, c, int(num(r[ix["成交股數"]]) or 0), ref, flag])
+            # 櫃買的「次日漲停價／跌停價」已經用隔天的參考價（含除權息）算，用來補事件表缺的日子
+            nu = num(r[ix["次日漲停價"]]) if "次日漲停價" in ix else None
+            nd = num(r[ix["次日跌停價"]]) if "次日跌停價" in ix else None
+            rows.append([code, o, h, l, c, int(num(r[ix["成交股數"]]) or 0), ref, flag, nu, nd])
     return rows, names
 
 
@@ -183,9 +186,38 @@ def fetch_year(y, force=False):
         log("  缺：", m)
 
 
+def refresh_tpex(y):
+    """已抓好的年份只重抓櫃買（補次日漲跌停價欄位）"""
+    fn = os.path.join(RAW, "%d.jsonl.gz" % y)
+    with gzip.open(fn, "rt", encoding="utf-8") as f:
+        lines = [json.loads(x) for x in f]
+    t0 = time.time()
+    for k, j in enumerate(lines):
+        if "d" not in j:
+            continue
+        try:
+            two, n2 = tpex_day(datetime.date.fromisoformat(j["d"]))
+            j["TWO"] = two
+            lines[-1]["names"].update(n2)
+        except Exception as e:
+            lines[-1].setdefault("missing", []).append((j["d"], "TWO", str(e)[:120]))
+        if k % 40 == 0:
+            log("  %s（%.0f 秒）" % (j["d"], time.time() - t0))
+    tmp = fn + ".tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        for j in lines:
+            f.write(json.dumps(j, ensure_ascii=False, separators=(",", ":")) + "\n")
+    os.replace(tmp, fn)
+    log("%d 櫃買重抓完成" % y)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--year", type=int, required=True)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--tpex-only", action="store_true")
     a = ap.parse_args()
-    fetch_year(a.year, a.force)
+    if a.tpex_only:
+        refresh_tpex(a.year)
+    else:
+        fetch_year(a.year, a.force)

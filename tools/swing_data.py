@@ -96,15 +96,16 @@ def load(years=None):
                     missing.append((j["d"], "TWO", "整天缺"))
                 for mk in ("TW", "TWO"):
                     for r in j.get(mk) or []:
-                        raw[r[0]].append((d, mk) + tuple(r[1:]))
+                        r = list(r) + [None] * (10 - len(r))
+                        raw[r[0]].append((d, mk) + tuple(r[1:10]))
     ev = load_events()
     alld = sorted(set(dates)); gi = {d: i for i, d in enumerate(alld)}
     S, gaps, checks = {}, [], []
     for code, rows in raw.items():
         rows.sort()
         s = dict(mkt=[], d=[], o=[], h=[], l=[], c=[], v=[], ref=[], m=[], src=[], name=names.get(code, code))
-        lastc, A, pend, lasti = None, 1.0, None, -9
-        for (d, mk, o, h, l, c, v, ref, flag) in rows:
+        lastc, A, pend, lasti, plim = None, 1.0, None, -9, None
+        for (d, mk, o, h, l, c, v, ref, flag, nu, nd) in rows:
             if s["d"] and s["d"][-1] == d:        # 同一天兩個市場都有（轉板當天），保留有成交的
                 if c is None:
                     continue
@@ -124,6 +125,8 @@ def load(years=None):
                     m, src = e[0] / e[1], e[2]
                     if pm is not None:
                         checks.append((code, d, e[2], m, pm))
+                    elif plim and plim[0] == gi[d] - 1:
+                        checks.append((code, d, e[2] + "／漲跌停中點", m, lastc / ((plim[1] + plim[2]) / 2)))
                 elif lasti != gi[d] - 1:
                     # 前一個交易日沒成交：櫃買／證交所這時的參考價不一定是最後收盤（實測只有冷門股、差 1～2 檔），
                     # 也不在除權息／減資公告裡 → 視為沒有事件
@@ -132,11 +135,20 @@ def load(years=None):
                     m = pm
                     if abs(pm - 1) > 1e-6:
                         src = "price"
+                elif plim and plim[0] == gi[d] - 1:
+                    # 櫃買：前一天公布的次日漲跌停價中點≈今天的參考價（tick 誤差約 ±0.5%，差不到 0.6% 視為沒事件）
+                    est = (plim[1] + plim[2]) / 2
+                    m = lastc / est
+                    if abs(m - 1) < 0.006:
+                        m, src = 1.0, "limits0"
+                    else:
+                        src = "limits"; ref = est
                 else:
                     src = "gap"
                     gaps.append((code, d, mk, lastc, c))
             if c is not None and lastc is None and e:
                 m, src = 1.0, e[2]
+            plim = (gi[d], nu, nd) if (nu and nd and nu < 9000 and nd > 0.02) else None
             if c is not None:
                 A *= m
                 lastc = c

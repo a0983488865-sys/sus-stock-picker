@@ -251,8 +251,8 @@ def refresh_tpex(y, sat=True):
     for k, j in enumerate(lines):
         if "d" not in j:
             continue
-        if j.get("TWO") and all(len(r) >= 10 for r in j["TWO"]):
-            continue
+        if j.get("TWO") and (y >= 2011 or all(len(r) >= 10 for r in j["TWO"])):
+            continue          # 2011 起櫃買除權息公告完整，不需要為了次日漲跌停價重抓；只補抓失敗的日子
         changed = True
         try:
             two, n2 = tpex_day(datetime.date.fromisoformat(j["d"]))

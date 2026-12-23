@@ -30,7 +30,7 @@ jobs:
   fetch:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 340
     strategy:
       max-parallel: 1
       fail-fast: false
@@ -52,13 +52,14 @@ jobs:
           if [ -f research/swing/raw/${{ matrix.year }}.jsonl.gz ]; then echo "已經有了（沙盒或之前抓的），略過"; exit 0; fi
           F=""
           python3 -c "import json,sys; sys.exit(0 if ${{ matrix.year }} in json.load(open('research/swing/fetch_request.json')).get('force',[]) else 1)" && F="--force"
-          python tools/swing_fetch.py --year ${{ matrix.year }} $F
+          SWING_BUDGET_MIN=300 python tools/swing_fetch.py --year ${{ matrix.year }} $F || echo "沒抓完（存了進度檔，下次接著抓）"
       - name: 存回分支
-        if: matrix.year != 0
+        if: always() && matrix.year != 0
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f research/swing/raw/${{ matrix.year }}.jsonl.gz research/swing/raw/events_${{ matrix.year }}.json
+          git add -f research/swing/raw/${{ matrix.year }}.jsonl.gz research/swing/raw/events_${{ matrix.year }}.json 2>/dev/null || git add -f research/swing/raw/${{ matrix.year }}.part.json.gz || true
+          git add -A research/swing/raw/ || true
           git diff --cached --quiet && exit 0
           git commit -m "研究資料：全市場日K ${{ matrix.year }}（Actions run ${{ github.run_id }}）[skip ci]"
           for i in 1 2 3 4 5; do git pull --rebase origin claude/swing-alpha-1223 && git push origin HEAD:claude/swing-alpha-1223 && break; sleep $((i*7)); done

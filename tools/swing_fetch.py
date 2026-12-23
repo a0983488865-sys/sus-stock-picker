@@ -148,7 +148,26 @@ def fetch_year(y, force=False):
     t0 = time.time()
     d, end = datetime.date(y, 1, 1), min(datetime.date(y, 12, 31), datetime.date.today() - datetime.timedelta(days=1))
     lines, names, days, miss = [], {}, 0, []
+    part = os.path.join(RAW, "%d.part.json.gz" % y)
+    budget = float(os.environ.get("SWING_BUDGET_MIN", "0")) * 60
+
+    def save_part(last):
+        with gzip.open(part + ".tmp", "wt", encoding="utf-8") as f:
+            json.dump(dict(last=last.isoformat(), lines=lines, names=names, miss=miss, days=days), f, ensure_ascii=False)
+        os.replace(part + ".tmp", part)
+    if os.path.exists(part):                    # 上次沒抓完：接著抓
+        with gzip.open(part, "rt", encoding="utf-8") as f:
+            pj = json.load(f)
+        lines, names, miss, days = pj["lines"], pj["names"], pj["miss"], pj["days"]
+        d = datetime.date.fromisoformat(pj["last"]) + datetime.timedelta(days=1)
+        log("%d 接著上次抓：已有 %d 天，從 %s 開始" % (y, days, d))
     while d <= end:
+        if budget and time.time() - t0 > budget:
+            save_part(d - datetime.timedelta(days=1))
+            log("%d 超過時間預算，先存到 %s，下次接著抓" % (y, d - datetime.timedelta(days=1)))
+            sys.exit(3)
+        if d.day in (10, 20) or d == end:
+            save_part(d - datetime.timedelta(days=1))
         if d.weekday() == 5:
             # 週六：以前有補班交易日（例如 2007-03-03），先問證交所，有資料才抓櫃買
             try:
@@ -197,6 +216,8 @@ def fetch_year(y, force=False):
     os.replace(tmp, fn)
     with open(os.path.join(RAW, "events_%d.json" % y), "w", encoding="utf-8") as f:
         json.dump(ev, f, ensure_ascii=False)
+    if os.path.exists(part):
+        os.remove(part)
     log("%d 完成：%d 個交易日、缺 %d 份（%.0f 秒）；事件表 %s" % (y, days, len(miss), time.time() - t0,
         {k: len(v.get("data") or []) for k, v in ev.items()}))
     for m in miss[:20]:

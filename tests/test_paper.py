@@ -859,5 +859,18 @@ finally:
 check("基本面：第一次失敗會補讀，補讀成功不算缺；兩次都失敗才列缺", _F["miss"] == ["上櫃月營收"] and max(_cnt.values()) == 2)
 check("長線名單標出讀不到的來源", "今天讀不到：上櫃月營收" in m.long_html([], 0, _F) and "今天讀不到" not in m.long_html([], 0, dict(_F, miss=[])))
 
+# 網站內容檢查：用真的發生過的錯驗證抓得到
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+import content_check as CC
+_tw = [dict(Date="1151222", TAIEX="38667.49", Change="-853.20"), dict(Date="1151223", TAIEX="37271.13", Change="-1396.36")]
+_ix = lambda p, c, d_: CC.check_index("加權指數 %s %s%% 月線 1／季線 2 指數資料日 %s" % (p, c, d_), _tw)[0]
+check("內容檢查：12/23 指數寫成 -5.69% 抓得到，正確的 -3.61% 不誤報", _ix("37271", "-5.69", "2026-12-23") and not _ix("37271", "-3.61", "2026-12-23"))
+check("內容檢查：官方當天還沒出時用前一天收盤核對", not _ix("38040", "+2.06", "2026-12-24") and _ix("38040", "-1.62", "2026-12-24"))
+_sb1 = dict(groups=[dict(mode="B", main=dict(n=11, avg=4.41, cum=4.41))])
+check("內容檢查：累積兩種口徑（48.54 對 4.41）抓得到，一致時不誤報",
+      CC.check_paper(dict(summary=dict(n=11, avg=4.413, cum=48.54)), _sb1) and not CC.check_paper(dict(summary=dict(n=11, avg=4.413, cum=4.41)), _sb1))
+_pg = "<h2>震盪減量名單（2 檔）</h2><a href='#c1101'>x</a><a href='#c1102'>y</a><div id='c1101'></div>"
+check("內容檢查：名單上沒有明細卡、頁面出現 nan 抓得到", len(CC.check_page(_pg, CC._text(_pg) + " nan ")[0]) == 2)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

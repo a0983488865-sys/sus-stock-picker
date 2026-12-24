@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
       - name: 檢查
         env:
           EXPECT: ${{ github.event.inputs.expect || 'daily' }}
@@ -69,5 +70,12 @@ jobs:
               if today not in (m and m.group(1) or "") and exp == "daily": bad.append("不加參數打開首頁仍是舊版")
           except Exception as e:
               bad.append("無參數首頁打不開 %s" % e)
+          # 內容檢查：數字有沒有互相矛盾（tools/content_check.py）
+          try:
+              import sys; sys.path.insert(0, "tools"); import content_check
+              b, wn = content_check.run(B); bad += b
+              info.append("內容檢查：%s" % ("有矛盾" if b else "數字一致")); info += ["注意 " + x for x in wn]
+          except Exception as e:
+              bad.append("內容檢查沒跑成 %s" % str(e)[:80])
           for i in info: print("INFO", i)
           print("CHECK_OK" if not bad else "CHECK_FAIL " + "；".join(bad))

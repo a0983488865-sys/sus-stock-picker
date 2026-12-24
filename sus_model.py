@@ -4856,7 +4856,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                           rs=round(ca.get("rs", 0) / max(ca.get("ns", 0), 1), 2),
                           nb=cs.get("nbb", 0), wb=round(pct_(cs.get("wo", 0), cs.get("nbb", 0)), 1), rb=round(cs.get("ro", 0) / max(cs.get("nbb", 0), 1), 2)),
                 select="%02d:00" % DEC_HOUR, dec_cover=dec_cov,
-                tp={st_: policy_tp(st_) for st_ in ("多頭", "震盪")}, tp_src=STRAT.get("updated") or "default", made=    """台灣時間（不帶時區的 datetime），不受機器 TZ 設定影響"""().strftime("%Y-%m-%d"),
+                tp={st_: policy_tp(st_) for st_ in ("多頭", "震盪")}, tp_src=STRAT.get("updated") or "default", made=tw_now().strftime("%Y-%m-%d"),
                 delisted=dict(n=sum(1 for c in gone if c in data), found=len(gone), cand=goneA["n"], na=goneA["na"],
                               w=round(pct_(goneA["w"], goneA["na"]), 1), r=round(goneA["r"] / max(goneA["na"], 1), 2),
                               proxy_cand=goneA["pn"], proxy_na=goneA["pna"], unsold=goneA["unsold"], last=goneA["last"]),

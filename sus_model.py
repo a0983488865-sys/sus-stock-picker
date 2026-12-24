@@ -1826,8 +1826,8 @@ def paper_html(led):
     P.append("<div class='lst'>")
     for lab, G in (("A 尾盤版", SA), ("A 震盪減量", SR), ("B 收盤後版", S), ("C 波段試跑", SC), ("S 做空試跑", SS), ("T 轉多預警試跑", led.get("summaryT") or {})):
         if G.get("n"):
-            P.append("<div><span><b>%s</b><br><span class='small'>%d 筆、勝率 %.0f%%</span></span><span>平均 <b>%s</b>%s</span></div>" % (
-                lab, G["n"], G["win"] * 100 / G["n"], pct_html(G["avg"]), ("<br><span class='small'>累積 %+.1f%%</span>" % G["cum"]) if G.get("cum") is not None else ""))
+            P.append("<div><span><b>%s</b><br><span class='small'>%d 筆、勝率 %.0f%%%s</span></span><span>平均 <b>%s</b>%s</span></div>" % (
+                lab, G["n"], G["win"] * 100 / G["n"], "（假設買得到）" if lab[0] in "AT" else "", pct_html(G["avg"]), ("<br><span class='small'>累積 %+.1f%%</span>" % G["cum"]) if G.get("cum") is not None else ""))
         else:
             P.append("<div><span><b>%s</b></span><span class='small'>還沒有結算</span></div>" % lab)
     P.append("</div>")
@@ -2062,7 +2062,7 @@ def build_scoreboard(led, strat, bt, etf_bars, now=None):
     c = (bt or {}).get("cand") or {}
     weak = None
     if c.get("n"):
-        weak = dict(period=(bt or {}).get("period"), cand=c.get("n"), locked=c.get("nq"), sure=c.get("ns"), win=c.get("ws"), avg=c.get("rs"),
+        weak = dict(made=(bt or {}).get("made"), period=(bt or {}).get("period"), cand=c.get("n"), locked=c.get("nq"), sure=c.get("ns"), win=c.get("ws"), avg=c.get("rs"),
                     lo=wilson_ci(round((c.get("ws") or 0) * (c.get("ns") or 0) / 100), c.get("ns") or 0)[0] if c.get("ns") else None,
                     assume_n=c.get("na"), assume_win=c.get("wa"), assume_avg=c.get("ra"))
     fw = []
@@ -2104,6 +2104,8 @@ def scoreboard_html(SB, standalone=False):
                  "確定買得到的只有 <b>%d 筆，勝率 %.1f%%（Wilson 下界 %.1f%%）、平均 %+.2f%%</b>。假設鎖漲停也買得到時是 %d 筆、勝率 %.1f%%、平均 %+.2f%%，這個數字不能當真。</p>" % (
             h(str((W.get("period") or ["?", "?"])[0])), h(str((W.get("period") or ["?", "?"])[1])), W["cand"], W.get("locked") or 0,
             W.get("sure") or 0, W.get("win") or 0, W.get("lo") or 0, W.get("avg") or 0, W.get("assume_n") or 0, W.get("assume_win") or 0, W.get("assume_avg") or 0))
+        if not W.get("made"):   # 12/20 修正假成交以前產生的摘要沒有 made
+            P.append("<p class='small'>⚠ 這段是 12/20 修正假成交<b>以前</b>算的，偏樂觀，等每週六優化重算；修正後的多頭數字見上面「本週機制」。</p>")
     def stat_line(S, E):
         if not S["n"]:
             return "<div class='small'>0 筆，還沒有結算的單</div>"
@@ -2464,7 +2466,7 @@ def strategy_html(M):
     mon = STRAT.get("monthly") or {}
     months = sorted(set(m for st in mon for m in mon[st]))[-12:]
     if months:
-        P.append("<details><summary>每月成績（用本週參數回看，勝率開始變差就代表機制在失效）</summary><table><tr><th>月份</th><th>多頭</th><th>震盪</th></tr>")
+        P.append("<details><summary>每月成績（用本週參數回看，勝率開始變差就代表機制在失效）</summary><p class='warn'>⚠ 假設收盤鎖漲停也買得到，實際多半買不到，不能當成真的賺得到的成績；只用來看有沒有變差。</p><table><tr><th>月份</th><th>多頭</th><th>震盪</th></tr>")
         for m in months[::-1]:
             cell = lambda st: (lambda x: ("%d 筆 %.0f%% %+.2f%%" % (x["n"], x["win"], x["avg"])) if x and x.get("n") else "—")((mon.get(st) or {}).get(m))
             P.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(m), cell("多頭"), cell("震盪")))
@@ -4854,7 +4856,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                           rs=round(ca.get("rs", 0) / max(ca.get("ns", 0), 1), 2),
                           nb=cs.get("nbb", 0), wb=round(pct_(cs.get("wo", 0), cs.get("nbb", 0)), 1), rb=round(cs.get("ro", 0) / max(cs.get("nbb", 0), 1), 2)),
                 select="%02d:00" % DEC_HOUR, dec_cover=dec_cov,
-                tp={st_: policy_tp(st_) for st_ in ("多頭", "震盪")}, tp_src=STRAT.get("updated") or "default",
+                tp={st_: policy_tp(st_) for st_ in ("多頭", "震盪")}, tp_src=STRAT.get("updated") or "default", made=tw_now().strftime("%Y-%m-%d"),
                 delisted=dict(n=sum(1 for c in gone if c in data), found=len(gone), cand=goneA["n"], na=goneA["na"],
                               w=round(pct_(goneA["w"], goneA["na"]), 1), r=round(goneA["r"] / max(goneA["na"], 1), 2),
                               proxy_cand=goneA["pn"], proxy_na=goneA["pna"], unsold=goneA["unsold"], last=goneA["last"]),

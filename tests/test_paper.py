@@ -836,5 +836,28 @@ check("鎖漲停但記了有成交、還沒判斷的單 → 也不開門", _gate
 check("確定買得到的達標 → 衛星才可出手，和計分板一致", _gate(25, qlu=False) == ("go", True) and _gate(19, qlu=False) == ("cash", False))
 check("帳本讀取失敗 → 衛星放現金", (m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), {}), m.CORE_STATE.get("sat"))[1] == "cash")
 
+# 模擬單「累積」和計分板同口徑（同日平分、逐日複利），不再是每筆報酬直接相加
+_cr = [dict(id="z%d" % i, code="900%d" % i, name="測", mode="B", st="closed", ret=r_, d0="2026-12-10", d1="2026-12-11", d2=d2_, buy=10.0, sell=11.0, exit="收盤賣")
+       for i, (r_, d2_) in enumerate([(10.0, "2026-12-11"), (20.0, "2026-12-11"), (10.0, "2026-12-14")])]
+_cs = m.sb_stats(_cr)["cum"]
+check("模擬單累積口徑：(+15%) × (+10%) = +26.5%，不是相加的 +40%", abs(_cs - 26.5) < 1e-9 and m.cum_txt(dict(cum=_cs)) == "+26.50%" and m.cum_txt({}) == "—")
+_lg = dict(orders=_cr, start="2026-12-10", summary=dict(n=3, win=3, avg=13.33, tot=40.0, cum=_cs, fill=100.0))
+_ph = m.paper_html(_lg)
+check("模擬單頁面顯示同口徑累積、不再出現相加的數字", "+26.50%" in _ph and "+40.0" not in _ph and "同一天賣出的幾筆平分資金" in _ph)
+
+# 基本面來源讀取失敗：補讀一次；還是失敗就記名並在長線名單標出來
+_oh = m.http_json; _cnt = {}
+def _fake(u, tries=3, wait=1.0, timeout=25):
+    _cnt[u] = _cnt.get(u, 0) + 1
+    if u.endswith("t187ap05_O") or (u.endswith("t187ap06_O_ci") and _cnt[u] == 1):
+        raise RuntimeError("讀取失敗")
+    return [{"公司代號": "1101", "資料年月": "11511", "營業收入-當月營收": "5", "PEratio": "10", "BWIBBU": "1"}]
+try:
+    m.http_json = _fake; _F = m.fetch_fundamentals()
+finally:
+    m.http_json = _oh
+check("基本面：第一次失敗會補讀，補讀成功不算缺；兩次都失敗才列缺", _F["miss"] == ["上櫃月營收"] and max(_cnt.values()) == 2)
+check("長線名單標出讀不到的來源", "今天讀不到：上櫃月營收" in m.long_html([], 0, _F) and "今天讀不到" not in m.long_html([], 0, dict(_F, miss=[])))
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

@@ -934,14 +934,14 @@ def evaluate(code, name, I, disp, M, today):
             dinfo = dict(end=end, days_left=days_left, times=d.get("times", 1))
             weak = I["falling"] or I["gap_to_high"] > 30
             if (near_high or I["lu_20"] >= 2) and not weak:
-                pos = "創新高" if I["gap_to_high"] <= 0 else "距一年高點 %.0f%%" % I["gap_to_high"]
+                pos = "創新高" if I["gap_to_high"] <= 0 else "再漲 %.0f%% 才回到一年高點" % I["gap_to_high"]
                 add(15, "強勢處置股（處置到 %s，%s，近20天漲停 %d 次）" % (end.strftime("%m/%d"), pos, I["lu_20"]))
                 if d.get("times", 1) >= 2:
                     add(5, "連續處置（飆股中的飆股）")
             elif weak:
-                W.append("處置中但已轉弱（%s），不算強勢處置股" % ("跌不停、近5日 %+.0f%%" % I["ret5"] if I["falling"] else "距一年高點 %.0f%%" % I["gap_to_high"]))
+                W.append("處置中但已轉弱（%s），不算強勢處置股" % ("跌不停、近5日 %+.0f%%" % I["ret5"] if I["falling"] else "再漲 %.0f%% 才回到一年高點" % I["gap_to_high"]))
             else:
-                W.append("處置中但不在高檔（距高點 %.0f%%），強度不足" % I["gap_to_high"])
+                W.append("處置中但不在高檔（再漲 %.0f%% 才回到一年高點），強度不足" % I["gap_to_high"])
             if days_left == 0:
                 add(10, "今天是處置最後一天：明天出關（易漲難跌）")
             elif days_left == 1:
@@ -1242,8 +1242,8 @@ def render(title, M, evals, extra_note="", mode="daily"):
     if rd:
         P.append("<h2>震盪減量名單（%d 檔）</h2><div class='card'><p>今天大盤震盪，模型不列買進候選；下面這些是<b>只被大盤濾網擋下</b>的最強漲停股（其他條件都符合買進候選）。"
                  "回測：震盪時這類股票尾盤買勝率約 69%%、平均每筆 +2.3%%，但隔天跌停機率約 6%%（多頭的 2~3 倍），所以只用一半金額：每檔約 %s 元、最多 %d 檔。"
-                 "模擬單會另外記成「A 震盪減量」組。</p><p>%s</p></div>" % (
-            len(rd), format(SAT_POS["震盪"], ","), SAT_MAXN, "、".join("<b>%s %s</b>（%d 分%s）" % (h(e["code"]), h(e["name"]), e["score"], "，漲停鎖死可能買不到" if e.get("lu_lock") else "") for e in rd[:10])))
+                 "模擬單會另外記成「A 震盪減量」組。點股票名稱可看評分明細（卡片在觀察名單裡）。</p><p>%s</p></div>" % (
+            len(rd), format(SAT_POS["震盪"], ","), SAT_MAXN, "、".join("<a href='#c%s'><b>%s %s</b></a>（%d 分%s）" % (h(e["code"]), h(e["code"]), h(e["name"]), e["score"], "，漲停鎖死可能買不到" if e.get("lu_lock") else "") for e in rd[:10])))
     groups = [("買進候選", "買進候選（符合書中強勢條件）"), ("觀察", "觀察名單（有條件但還差一點）"), ("避開", "避開（符合書中不買條件）"), ("不符合", "不符合")]
     for key, label in groups:
         g = [e for e in evals if e["verdict"] == key]
@@ -1267,10 +1267,10 @@ def render(title, M, evals, extra_note="", mode="daily"):
             if e["warns"]: key_txt += "".join("<span class='tag t-watch'>%s</span>" % h(t.split("：")[0].split("（")[0]) for t in e["warns"][:2])
             if e.get("pre_out"): key_txt = "<span class='tag t-watch'>不在初選：%s</span>" % h(e["pre_out"]) + key_txt
             first_buy = h(e["buy"][0]) if e["buy"] else ""
-            P.append("<div class='sc'><div class='hd'><span><b style='font-size:17px'>%s %s</b></span><span class='score'>%d 分</span></div>"
+            P.append("<div class='sc' id='c%s'><div class='hd'><span><b style='font-size:17px'>%s %s</b></span><span class='score'>%d 分</span></div>"
                      "<div class='px'>收盤 <b>%s</b>　%s</div><div>%s</div>"
                      "<div class='buy'>%s%s</div>%s<details><summary>完整判斷</summary>%s</details></div>" % (
-                h(e["code"]), h(e["name"]), e["score"], fmt(I["c"]), pct_html(I["pct"]), key_txt,
+                h(e["code"]), h(e["code"]), h(e["name"]), e["score"], fmt(I["c"]), pct_html(I["pct"]), key_txt,
                 ("<b>明天買點：</b>" + first_buy) if first_buy else "",
                 ("<br><span class='small'>%s</span>" % h(e["stop"][0])) if e["verdict"] != "避開" and e["stop"] else "", ey_html(e.get("eys")), detail_html(e)))
         P.append("</div>")
@@ -1285,7 +1285,7 @@ RULES_HTML = """
 <h2>模型怎麼選股（書中規則對照）</h2><div class='card'><details><summary>展開看完整規則和研究結果</summary>
 <b>第一步 看大盤</b>：用 4 大權值股（台積電、聯發科、鴻海、廣達）平均漲跌當大盤基準，加上加權指數是否在月線、季線之上、漲停跌停家數，分成多頭／震盪／空頭。空頭只賣不買、持股降到 1/10；震盪買一檔賣一檔。<br>
 <b>第二步 找資金流向</b>：當天漲幅大（≥5%）、成交值前段、處置中的股票先進入初選。<br>
-<b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（接近高點或近 20 天漲停 2 次以上，且沒有跌不停、距一年高點 30% 以內；連續處置 +5）、處置股明天出關 +10、後天出關 +6；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
+<b>第三步 評分</b>（三大主軸：漲停、破新高、漲不停）：破歷史新高 +30、破一年新高 +22、破半年高 +15；收漲停 +20、連續漲停再 +15；漲不停 +12；強勢處置股 +15（接近高點或近 20 天漲停 2 次以上，且沒有跌不停、再漲 30% 以內就回到一年高點；連續處置 +5）、處置股明天出關 +10、後天出關 +6；爆量 +8；站上整數關卡 +8；站回季線 +6；站上月線季線 +4。<br>
 <b>第四步 排除</b>：跌停、破一年新低、在年線下、跌不停、連續跌停 → 避開。左邊有山 −15、距前高差一點 −8、壓在整數關卡下 −6、連續漲停打開 −10（網頁上每條扣分前面都寫了分數）。大盤狀態不扣分，只決定能不能列買進候選（2026-12-11 起）。<br>
 <b>結論</b>：沒有排除條件、今天收漲停，而且符合「本週機制」的分數門檻、連續漲停上限（預設 45 分、3 根，每週六依回測自動調整，見上方「本週機制」）→ 買進候選；大盤多頭正常做、震盪減量、空頭不買；20 分以上沒過濾網 → 觀察；有排除條件 → 避開。<br>
 <b>買點</b>：低掛平盤下最多 8%、愈低愈好、13:20 後下單；強勢破新高先 1/3 資金市價、其餘低掛平盤；處置股出關前一天 13:25 後漲停價買。<br>
@@ -1758,7 +1758,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         tried = [o for o in led["orders"] if o["st"] in ("closed", "unfilled", "filled") and o.get("mode", "B") == mode]
         return dict(n=len(closed), win=sum(1 for o in closed if o["ret"] > 0),
                     avg=(sum(o["ret"] for o in closed) / len(closed)) if closed else 0.0,
-                    tot=sum(o["ret"] for o in closed), fill=(len([o for o in tried if o["st"] != "unfilled" and ok(o)]) / len(tried) * 100) if tried else 0)
+                    tot=sum(o["ret"] for o in closed), cum=sb_stats(closed)["cum"], fill=(len([o for o in tried if o["st"] != "unfilled" and ok(o)]) / len(tried) * 100) if tried else 0)
     led["summary"] = summ("B"); led["summaryA"] = summ("A"); led["summaryC"] = summ("C"); led["summaryAR"] = summ("AR"); led["summaryS"] = summ("S"); led["summaryT"] = summ("T")
     led.pop("summaryQ", None)
     led["summarySure"] = {md: summ(md, sure=True) for md in QUEUE_MODES}   # 尾盤單保守對照：只算確定買得到的
@@ -1794,6 +1794,13 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         log("模擬單%s：漲停鎖死 %d 筆，勝率 %s，平均 %+.2f%%（實際可能買不到）" % ("尾盤版A" if k == "summaryA_lock" else "震盪減量AR", S.get("n", 0), ("%.0f%%" % (S["win"] * 100 / S["n"])) if S.get("n") else "-", S.get("avg", 0)))
     return led
 
+def cum_txt(G):
+    """模擬單的累積報酬文字，和計分板同口徑（sb_stats：同日平分、逐日複利）；舊帳本沒有這欄時顯示 —"""
+    return "—" if G.get("cum") is None else "%+.2f%%" % G["cum"]
+
+def cum_html(G):
+    return "—" if G.get("cum") is None else pct_html(G["cum"])
+
 def paper_html(led):
     h = html.escape
     S = led.get("summary", {})
@@ -1801,7 +1808,7 @@ def paper_html(led):
     P = ["<h2 id='paper'>模擬單（自動記錄，不是真的下單）</h2><div class='card'>"]
     SA, SR, SC, SS = led.get("summaryA", {}) or {}, led.get("summaryAR") or {}, led.get("summaryC", {}) or {}, led.get("summaryS") or {}
     tps = "、".join("%s +%d%%" % (st, round(policy(st)["tp"] * 100)) for st in ("多頭", "震盪") if policy(st)["on"]) or "目前不出手"
-    P.append("<p class='small'>每組都是同金額、已扣手續費和稅。隔天停利照「本週機制」（現在 %s；12/16 以前是 +6%%）。從 %s 開始累積。</p>" % (h(tps), h(str(led.get("start", "")))))
+    P.append("<p class='small'>每組都是同金額、已扣手續費和稅。隔天停利照「本週機制」（現在 %s；12/16 以前是 +6%%）。從 %s 開始累積。「累積」和計分板同一種算法：同一天賣出的幾筆平分資金、逐日複利，不是把每筆報酬加起來。</p>" % (h(tps), h(str(led.get("start", "")))))
     Q = led.get("summarySure") or {}
     lab_ = {"A": "A 尾盤版", "AR": "A 震盪減量", "T": "T"}
     P.append("<p class='small'>尾盤買（A、A 震盪減量、T）是 13:25 用漲停價掛買。<b>收盤鎖在漲停的，排隊多半買不到</b>；下面的成績和回測一樣假設買得到，"
@@ -1820,13 +1827,13 @@ def paper_html(led):
     for lab, G in (("A 尾盤版", SA), ("A 震盪減量", SR), ("B 收盤後版", S), ("C 波段試跑", SC), ("S 做空試跑", SS), ("T 轉多預警試跑", led.get("summaryT") or {})):
         if G.get("n"):
             P.append("<div><span><b>%s</b><br><span class='small'>%d 筆、勝率 %.0f%%</span></span><span>平均 <b>%s</b>%s</span></div>" % (
-                lab, G["n"], G["win"] * 100 / G["n"], pct_html(G["avg"]), ("<br><span class='small'>累積 %+.1f%%</span>" % G["tot"]) if G.get("tot") is not None else ""))
+                lab, G["n"], G["win"] * 100 / G["n"], pct_html(G["avg"]), ("<br><span class='small'>累積 %+.1f%%</span>" % G["cum"]) if G.get("cum") is not None else ""))
         else:
             P.append("<div><span><b>%s</b></span><span class='small'>還沒有結算</span></div>" % lab)
     P.append("</div>")
     E = led.get("etf")
     if E:
-        P.append("<p><b>對照 0050</b>：同期間（%s 到 %s）買進持有 0050 是 %s（%s）。上面的「累積」長期跑輸 0050，就不如直接買 0050。</p>" % (
+        P.append("<p><b>對照 0050</b>：同期間（%s 到 %s）買進持有 0050 是 %s（%s）。各組起始日不同，贏不贏 0050 請看計分板的「同期 0050」；長期跑輸就不如直接買 0050。</p>" % (
             h(E["start"]), h(E["d1"]), pct_html(E["ret"]), "含配息" if E.get("div") else "未含配息"))
     P.append("<details><summary>各組怎麼算、鎖死單分開統計</summary>")
     P.append("<p><b>B 收盤後版</b>規則：每天的「買進候選」%s，第二天漲到停利價就賣（最高價要超過停利價一檔才算賣到），沒漲到就收盤賣（隔日沖）。"
@@ -1836,7 +1843,7 @@ def paper_html(led):
     P.append("<p><b>A 尾盤版</b>：中午清單選出的股票，以當天收盤價買（模擬 13:25 最後一盤買進），隔天漲到停利價賣，沒漲到收盤賣。</p>")
     if SA.get("n"):
         P.append("<div class='mk'><div>A 已結算<br><span class='big'>%d 筆</span></div><div>A 勝率<br><span class='big'>%.0f%%</span></div><div>A 平均每筆<br><span class='big'>%s</span></div><div>A 累積<br><span class='big'>%s</span></div></div>" % (
-            SA["n"], SA["win"] * 100 / SA["n"], pct_html(SA["avg"]), pct_html(SA["tot"])))
+            SA["n"], SA["win"] * 100 / SA["n"], pct_html(SA["avg"]), cum_html(SA)))
     else:
         P.append("<p class='small'>A 還沒有結算的模擬單。</p>")
     L1, L0 = led.get("summaryA_lock") or {}, led.get("summaryA_open") or {}
@@ -1845,15 +1852,15 @@ def paper_html(led):
         ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (L0["n"], L0["win"] * 100 / L0["n"], L0["avg"])) if L0.get("n") else "還沒有資料"))
     SR = led.get("summaryAR") or {}
     P.append("<p><b>A 震盪減量</b>（12/11 起）：大盤震盪時，只被大盤濾網擋下的最強漲停股，一樣當天收盤買、隔天賣，實際操作用一半金額。%s</p>" % (
-        ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%" % (SR["n"], SR["win"] * 100 / SR["n"], SR["avg"], SR["tot"])) if SR.get("n") else "還沒有結算的單。"))
+        ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %s" % (SR["n"], SR["win"] * 100 / SR["n"], SR["avg"], cum_txt(SR))) if SR.get("n") else "還沒有結算的單。"))
     R1, R0 = led.get("summaryAR_lock") or {}, led.get("summaryAR_open") or {}
     P.append("<p class='small'>震盪減量也依中午清單當下是否「漲停鎖死（委賣 0）」分開看：鎖死 %s；沒鎖死 %s。鎖死的實際排隊可能買不到，成績要打折看。</p>" % (
         ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (R1["n"], R1["win"] * 100 / R1["n"], R1["avg"])) if R1.get("n") else "還沒有資料",
         ("%d 筆、勝率 %.0f%%、平均 %+.2f%%" % (R0["n"], R0["win"] * 100 / R0["n"], R0["avg"])) if R0.get("n") else "還沒有資料"))
     P.append("<p><b>B 收盤後版</b>：</p>")
     if S.get("n"):
-        P.append("<div class='mk'><div>已結算<br><span class='big'>%d 筆</span></div><div>勝率<br><span class='big'>%.0f%%</span></div><div>平均每筆<br><span class='big'>%s</span></div><div>累積（每筆同金額）<br><span class='big'>%s</span></div><div>成交率<br><span class='big'>%.0f%%</span></div></div>" % (
-            S["n"], S["win"] * 100 / S["n"], pct_html(S["avg"]), pct_html(S["tot"]), S["fill"]))
+        P.append("<div class='mk'><div>已結算<br><span class='big'>%d 筆</span></div><div>勝率<br><span class='big'>%.0f%%</span></div><div>平均每筆<br><span class='big'>%s</span></div><div>累積（同一天平分資金）<br><span class='big'>%s</span></div><div>成交率<br><span class='big'>%.0f%%</span></div></div>" % (
+            S["n"], S["win"] * 100 / S["n"], pct_html(S["avg"]), cum_html(S), S["fill"]))
     else:
         P.append("<p>還沒有結算的模擬單，明天起開始累積。</p>")
     SC = led.get("summaryC", {})
@@ -1867,10 +1874,10 @@ def paper_html(led):
     P.append("<p><b>S 做空試跑</b>（12/16 起）：大盤空頭時，當天收在跌停、但盤中曾經打開（不是一字鎖死）的股票，以收盤價放空，隔天跌到 −%d%% 回補、沒跌到收盤回補；隔天一字漲停買不回來就順延。報酬已扣融券成本（手續費、證交稅、借券費 %.2f%%）和每邊 %.1f%% 滑價，合計約 %.2f%%。"
              "%s但收在跌停時賣單在排隊，<b>實際很可能空不到</b>，所以只是試跑觀察，還不建議真的做。%s</p>"
              "<p><b>回測扣成本後空頭為負（勝率下界約 33%%），成交假設偏樂觀，S 只做純觀察，不會用真錢。</b></p>" % (
-        round(PAPER_TP * 100), SHORT_BORROW * 100, SLIP * 100, short_cost() * 100, s_bt_text(load_bt()), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], SS["tot"])) if SS.get("n") else "還沒有結算的單。"))
+        round(PAPER_TP * 100), SHORT_BORROW * 100, SLIP * 100, short_cost() * 100, s_bt_text(load_bt()), ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %s。" % (SS["n"], SS["win"] * 100 / SS["n"], SS["avg"], cum_txt(SS))) if SS.get("n") else "還沒有結算的單。"))
     ST = led.get("summaryT") or {}
     P.append("<p><b>T 轉多預警試跑</b>（12/16 起）：「轉多預警」成立（融資比一年高點少 15%%＋指數站回月線）但模型還不是多頭時，照多頭的分數門檻和濾網挑收漲停股，收盤買、隔天照多頭停利賣，每天最多 %d 檔。用來驗證提早轉多對選股有沒有幫助。%s</p>" % (
-        SAT_MAXN, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %+.2f%%。" % (ST["n"], ST["win"] * 100 / ST["n"], ST["avg"], ST["tot"])) if ST.get("n") else "還沒有結算的單（要等預警成立）。"))
+        SAT_MAXN, ("已結算 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%、累積 %s。" % (ST["n"], ST["win"] * 100 / ST["n"], ST["avg"], cum_txt(ST))) if ST.get("n") else "還沒有結算的單（要等預警成立）。"))
     P.append("</details>")
     pend = [o for o in led["orders"] if o["st"] in ("pending", "filled")]
     if pend:
@@ -2538,6 +2545,7 @@ FUND_URLS = dict(
     rev=["https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"],
     inc=["https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_ci"],
     pe=["https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis"])
+FUND_NAMES = dict(rev=["上市月營收", "上櫃月營收"], inc=["上市財報", "上櫃財報"], pe=["上市本益比", "上櫃本益比"])
 LONG_RULES = dict(cum_yoy=10.0, gm=20.0, om=8.0, pe_max=22.0, pe_full=18.0, ma60_over=15.0, ret20_max=20.0, min_val=2e7, top=30)
 ELEC_WORDS = ("半導體", "電腦", "光電", "通信", "電子", "資訊")
 # 記憶體（DRAM／NAND／模組／控制晶片）：景氣循環股，景氣高峰時營收暴增、本益比看起來很低，是「便宜的陷阱」→ 不放主名單
@@ -2548,36 +2556,44 @@ def _code_of(r):
     return str(pick(r, "公司代號", "SecuritiesCompanyCode", "Code") or "").strip()
 
 def fetch_fundamentals():
-    F = dict(rev={}, inc={}, pe={})
-    for kind, urls in FUND_URLS.items():
-        for u in urls:
-            try:
-                rows = http_json(u, tries=2, timeout=45) or []
-            except Exception as e:
-                log("⚠ 基本面資料讀取失敗 %s：%s" % (u.split("/")[-1], str(e)[:60])); continue
-            n = 0
-            for r in rows:
-                c = _code_of(r)
-                if not c:
+    F = dict(rev={}, inc={}, pe={}, miss=[])
+    jobs = [(kind, u, False) for kind, urls in FUND_URLS.items() for u in urls]
+    while jobs:
+        kind, u, again = jobs.pop(0)
+        try:
+            rows = http_json(u, tries=1 if again else 2, timeout=45) or []
+            if not rows:
+                raise RuntimeError("空資料")
+        except Exception as e:
+            log("⚠ 基本面資料讀取失敗%s %s：%s" % ("（重試後）" if again else "，稍後重試", u.split("/")[-1], str(e)[-60:]))
+            if again:
+                F["miss"].append(FUND_NAMES[kind][FUND_URLS[kind].index(u)])
+            else:
+                jobs.append((kind, u, True))   # 櫃買常短暫斷線：其他來源讀完再補讀一次
+            continue
+        n = 0
+        for r in rows:
+            c = _code_of(r)
+            if not c:
+                continue
+            if kind == "rev":
+                rev, yoy, cum = num(r.get("營業收入-當月營收")), num(r.get("營業收入-去年同月增減(%)")), num(r.get("累計營業收入-前期比較增減(%)"))
+                if rev is None:
                     continue
-                if kind == "rev":
-                    rev, yoy, cum = num(r.get("營業收入-當月營收")), num(r.get("營業收入-去年同月增減(%)")), num(r.get("累計營業收入-前期比較增減(%)"))
-                    if rev is None:
-                        continue
-                    F["rev"][c] = dict(ym=str(r.get("資料年月", "")), rev=rev, yoy=yoy, cum=cum, ind=str(r.get("產業別", "")).strip(), name=str(r.get("公司名稱", "")).strip())
-                elif kind == "inc":
-                    rv, gp, op, eps = (num(r.get("營業收入")), num(r.get("營業毛利（毛損）淨額")) or num(r.get("營業毛利（毛損）")),
-                                       num(r.get("營業利益（損失）")), num(r.get("基本每股盈餘（元）")))
-                    q = int(num(pick(r, "季別", "Season")) or 0)
-                    if not rv or rv <= 0 or not q:
-                        continue
-                    F["inc"][c] = dict(y=str(pick(r, "年度", "Year")), q=q, gm=gp / rv * 100 if gp is not None else None,
-                                       om=op / rv * 100 if op is not None else None, op=op, eps=eps)
-                else:
-                    pe = num(pick(r, "PEratio", "PriceEarningRatio")); dy = num(pick(r, "DividendYield", "YieldRatio")); pb = num(pick(r, "PBratio", "PriceBookRatio"))
-                    F["pe"][c] = dict(pe=pe if pe and pe > 0 else None, dy=dy, pb=pb)
-                n += 1
-            log("基本面 %s：%d 檔" % (u.split("/")[-1], n))
+                F["rev"][c] = dict(ym=str(r.get("資料年月", "")), rev=rev, yoy=yoy, cum=cum, ind=str(r.get("產業別", "")).strip(), name=str(r.get("公司名稱", "")).strip())
+            elif kind == "inc":
+                rv, gp, op, eps = (num(r.get("營業收入")), num(r.get("營業毛利（毛損）淨額")) or num(r.get("營業毛利（毛損）")),
+                                   num(r.get("營業利益（損失）")), num(r.get("基本每股盈餘（元）")))
+                q = int(num(pick(r, "季別", "Season")) or 0)
+                if not rv or rv <= 0 or not q:
+                    continue
+                F["inc"][c] = dict(y=str(pick(r, "年度", "Year")), q=q, gm=gp / rv * 100 if gp is not None else None,
+                                   om=op / rv * 100 if op is not None else None, op=op, eps=eps)
+            else:
+                pe = num(pick(r, "PEratio", "PriceEarningRatio")); dy = num(pick(r, "DividendYield", "YieldRatio")); pb = num(pick(r, "PBratio", "PriceBookRatio"))
+                F["pe"][c] = dict(pe=pe if pe and pe > 0 else None, dy=dy, pb=pb)
+            n += 1
+        log("基本面 %s：%d 檔" % (u.split("/")[-1], n))
     return F
 
 # ---------------------------------------------------------------- 盈餘殖利率利差（只顯示，不影響評分或濾網）
@@ -2709,6 +2725,8 @@ def long_html(longs, nchk, F):
              "每天成交至少 %d 千萬、不是處置股。依成長、獲利、便宜程度給分排序。最新月營收：%s 年 %s 月。</p>" % (
                  nchk, R_["gm"], R_["om"], R_["cum_yoy"], R_["pe_max"], R_["ma60_over"], R_["ret20_max"], R_["min_val"] / 1e7,
                  ym[:-2] or "-", ym[-2:] or "-"))
+    if F.get("miss"):
+        P.append("<p class='warn'>⚠ 今天讀不到：%s。缺營收或財報的股票不會出現在這份名單，不代表不符合條件；短線選股、評分和模擬單不受影響。</p>" % h("、".join(F["miss"])))
     cyc = [x for x in longs if x.get("cyc")]; longs = [x for x in longs if not x.get("cyc")]
     if not longs and not cyc:
         P.append("<p>今天沒有符合全部條件的股票。</p></div>"); return "".join(P)

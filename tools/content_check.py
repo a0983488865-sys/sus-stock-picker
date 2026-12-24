@@ -66,6 +66,12 @@ def check_page(page, text):
     x = re.search(r"(?<![A-Za-z])(nan|NaN|None|undefined|inf)(?![A-Za-z])", text)
     if x:
         bad.append("頁面出現 %s：%s" % (x.group(1), text[max(0, x.start() - 20):x.end() + 10]))
+    # 買不到的單不能寫得像真成績（12/24 巡檢發現兩處沒標）
+    if re.search(r"A (尾盤版|震盪減量) \d+ 筆、勝率 \d+%(?!（假設買得到）)", text):
+        bad.append("模擬單 A 組的勝率沒標「假設買得到」")
+    m = re.search(r"每月成績（.{0,60}", text)
+    if m and "假設收盤鎖漲停也買得到" not in m.group(0):
+        bad.append("每月成績沒標「假設收盤鎖漲停也買得到」")
     m = re.search(r"今天讀不到：([^。]+)。", text)
     if m:
         warn.append("基本面讀不到：" + m.group(1))

@@ -871,6 +871,10 @@ check("內容檢查：累積兩種口徑（48.54 對 4.41）抓得到，一致�
       CC.check_paper(dict(summary=dict(n=11, avg=4.413, cum=48.54)), _sb1) and not CC.check_paper(dict(summary=dict(n=11, avg=4.413, cum=4.41)), _sb1))
 _pg = "<h2>震盪減量名單（2 檔）</h2><a href='#c1101'>x</a><a href='#c1102'>y</a><div id='c1101'></div>"
 check("內容檢查：名單上沒有明細卡、頁面出現 nan 抓得到", len(CC.check_page(_pg, CC._text(_pg) + " nan ")[0]) == 2)
+_p2 = lambda x: CC.check_page("", x)[0]
+check("內容檢查：買不到的單沒標「假設買得到」抓得到，有標不誤報",
+      len(_p2("A 尾盤版 4 筆、勝率 100% 平均 +5.34% 每月成績（用本週參數回看，勝率開始變差就代表機制在失效） 月份 多頭")) == 2
+      and not _p2("A 尾盤版 4 筆、勝率 100%（假設買得到） 平均 +5.34% 每月成績（用本週參數回看，勝率開始變差就代表機制在失效） ⚠ 假設收盤鎖漲停也買得到，實際"))
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

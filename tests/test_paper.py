@@ -844,13 +844,13 @@ check("官方歷史抓不到時維持原資料", m.fill_taiex_gaps(list(_tb)) ==
 # 真錢門檻：只用確定買得到的筆數，收盤鎖漲停的 A 單再多也不能開門
 m.daily_upto = lambda *a, **k: [bar(D(2026, 1, 1) + datetime.timedelta(days=i), 90, 90, 90, 90.0) for i in range(210)]
 def _gate(n, **kw):
-    os_ = [dict(d0="2026-12-10", d2="2026-12-11", code="G%d" % i, mode="A", st="closed", ret=3.0, **kw) for i in range(n)]
+    os_ = [dict(d0="2026-11-%02d" % (1 + i % 20), d2="2026-11-%02d" % (2 + i % 20), code="G%d" % i, mode="A", st="closed", ret=3.0, **kw) for i in range(n)]
     led_ = dict(orders=os_, updated="2026-12-23")
     m.CORE_STATE.clear(); m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), led_)
     return m.CORE_STATE.get("sat"), m.build_scoreboard(led_, None, None, None)["gate"]["passed"]
-check("只有鎖漲停的單達標 → 衛星仍放現金", _gate(25, qlu=True) == ("cash", False))
-check("鎖漲停但記了有成交、還沒判斷的單 → 也不開門", _gate(25, qlu=True, real=True) == ("cash", False) and _gate(25, qlu=None) == ("cash", False))
-check("確定買得到的達標 → 衛星才可出手，和計分板一致", _gate(25, qlu=False) == ("go", True) and _gate(19, qlu=False) == ("cash", False))
+check("只有鎖漲停的單達標 → 衛星仍放現金", _gate(66, qlu=True) == ("cash", False))
+check("鎖漲停但記了有成交、還沒判斷的單 → 也不開門", _gate(66, qlu=True, real=True) == ("cash", False) and _gate(66, qlu=None) == ("cash", False))
+check("確定買得到的達標 → 衛星才可出手，和計分板一致", _gate(66, qlu=False) == ("go", True) and _gate(59, qlu=False) == ("cash", False))
 check("帳本讀取失敗 → 衛星放現金", (m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), {}), m.CORE_STATE.get("sat"))[1] == "cash")
 
 # 模擬單「累積」和計分板同口徑（同日平分、逐日複利），不再是每筆報酬直接相加

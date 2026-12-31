@@ -1,0 +1,31 @@
+name: 試跑（不部署，驗證完刪除）
+on:
+  push:
+    branches: ["claude/project-thread-7t7757"]
+permissions:
+  contents: read
+jobs:
+  dry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ["--site", "--intraday"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - env: {TZ: Asia/Taipei}
+        run: python sus_model.py ${{ matrix.mode }} site
+      - run: |
+          python - <<'P'
+          import json,re,html
+          for f in ("index.html","intraday.html"):
+              try: t=open("site/"+f,encoding="utf-8").read()
+              except Exception as e: print("DRY",f,e); continue
+              t=re.sub(r"<(script|style).*?</\1>"," ",t,flags=re.S); t=re.sub(r"\s+"," ",html.unescape(re.sub(r"<[^>]+>"," ",t)))
+              print("DRY",f,len(t),[t[m.start()-20:m.end()+20] for m in re.finditer(r"\b(nan|None|undefined)\b",t)][:3])
+              for k in ("資金配置","轉多預警」成立","回測已含"):
+                  i=t.find(k); print("DRY",k,t[i:i+260] if i>=0 else "無")
+          P

@@ -876,5 +876,61 @@ check("內容檢查：買不到的單沒標「假設買得到」抓得到，有�
       len(_p2("A 尾盤版 4 筆、勝率 100% 平均 +5.34% 每月成績（用本週參數回看，勝率開始變差就代表機制在失效） 月份 多頭")) == 2
       and not _p2("A 尾盤版 4 筆、勝率 100%（假設買得到） 平均 +5.34% 每月成績（用本週參數回看，勝率開始變差就代表機制在失效） ⚠ 假設收盤鎖漲停也買得到，實際"))
 
+# 2026-12-31 全面檢查：會影響錢的幾個修正
+_ob, _oy, _om = dict(m.BARS), m._yahoo, m.http_json
+_base = {"2330": dict(mkt="TW"), "2454": dict(mkt="TW"), "2317": dict(mkt="TW")}
+_lv = {}
+m._mis_rows(dict(msgArray=[
+    dict(c="2330", n="跌停鎖死", y="100", z="-", b="-", a="90.0000_90.1000_", u="110", w="90", d="20261231", v="5"),
+    dict(c="2454", n="漲停鎖死", y="100", z="-", b="0.0000_110.0000_109.5000_", a="-", u="110", w="90", d="20261231", v="5"),
+    dict(c="2317", n="沒報價", y="100", z="-", b="-", a="-", u="110", w="90", d="20261231", v="0")]), _base, _lv)
+check("即時行情：跌停鎖死（沒有買價）不會整檔消失，用跌停價", _lv.get("2330", {}).get("c") == 90 and m.is_limit_down(100, dict(c=_lv["2330"]["c"])))
+check("即時行情：漲停鎖死、第一檔是市價單（0）也抓得到漲停價和鎖死", _lv.get("2454", {}).get("c") == 110 and _lv["2454"]["lu_lock"])
+check("即時行情：完全沒有報價的仍略過", "2317" not in _lv)
+def _mk(ntw, ntwo, d=D(2026, 12, 31)):
+    o = {str(1101 + i): dict(code=str(1101 + i), mkt="TW", date=d) for i in range(ntw)}
+    o.update({str(4000 + i): dict(code=str(4000 + i), mkt="TWO", date=d) for i in range(ntwo)}); return o
+_full = _mk(1080, 880)
+check("涵蓋率：完整 → 沒有警告", m.coverage(_full, _full, D(2026, 12, 31))["fatal"] is None and m.coverage(_full, _full, D(2026, 12, 31))["warn"] is None)
+check("涵蓋率：上櫃整個沒抓到（12/28）→ 不能用", m.coverage(_mk(1080, 0), _mk(820, 0), D(2026, 12, 31))["fatal"] is not None)
+_part = dict(list(_full.items())[400:])
+check("涵蓋率：缺 400 檔（12/29）→ 可用但要警告", m.coverage(_full, _part, D(2026, 12, 31))["fatal"] is None and "400" in m.coverage(_full, _part, D(2026, 12, 31))["warn"])
+check("涵蓋率：只抓到一半 → 不能用", m.coverage(_full, dict(list(_full.items())[1000:]), D(2026, 12, 31))["fatal"] is not None)
+def _exits(M):
+    try: m.require_index(M); return False
+    except SystemExit: return True
+check("沒有加權指數或季線 → 停止更新，不會只靠漲停家數判成多頭", _exits(dict(taiex=None)) and _exits(dict(taiex=1, taiex_ma20=1, taiex_ma60=None)) and not _exits(dict(taiex=1, taiex_ma20=1, taiex_ma60=1)))
+check("停牌股留著舊日期的行情 → 不算今天的", not m.fresh_row(dict(date=D(2026, 12, 20)), D(2026, 12, 31)) and m.fresh_row(dict(date=D(2026, 12, 31)), D(2026, 12, 31)))
+check("現金增資除權日：跌停用交易所公布的 195，不是自己算的 196.5", not m.is_limit_down(218, dict(c=196, w=195)) and m.is_limit_down(218, dict(c=195, w=195)))
+_mb = m.merge_today([bar(D(2026, 12, 30), 1, 1, 1, 218)], dict(c=196, o=200, h=201, l=195.5, v=1, prev=218, w=195, date=D(2026, 12, 31)))
+check("交易所跌停價有帶進當天日K", _mb[-1].get("w") == 195)
+
+# 尾盤買的單隔天除息：100 買、隔天基準價 95、收 96 → 是賺約 1%（扣成本前），不是賠 4%
+m.STRAT = {}
+_ex = dict(d0="2026-12-15", d1="2026-12-15", code="1111", name="除息股", ref=100.0, lim=None, sc=60, st="filled", buy=100.0, mode="A", tp=0.04, qlu=False)
+m.BARS.clear(); _b2 = bar(D(2026, 12, 16), 95, 97, 94, 96); _b2["ref"] = 95.0
+m.BARS["1111"] = [bar(D(2026, 12, 14), 99, 100, 98, 99), bar(D(2026, 12, 15), 99, 101, 98, 100), _b2]
+fake_net(new_ledger([_ex]), dict(date="2026-12-16", picks=[], picks_r=[]))
+_o = m.update_paper([], D(2026, 12, 16))["orders"][0]
+check("除息日結算：報酬用基準價當成本", _o["st"] == "closed" and _o["sell"] == 96 and abs(_o["ret"] - round((96 / 95 - 1 - m.trade_cost(12000)) * 100, 2)) < 1e-9)
+_b2["ref"] = 100.0
+_o = m.update_paper([], D(2026, 12, 16))["orders"][0]
+check("沒有除權息：報酬照買進價算", "basis" not in _o and abs(_o["ret"] - round((96 / 100 - 1 - m.trade_cost(12000)) * 100, 2)) < 1e-9)
+m.BARS.clear(); m.BARS.update(_ob); m._yahoo = _oy; m.http_json = _om
+
+# 通知：門檻沒過要講清楚是試單；過了才說可以買；一股超過每檔金額的跳過；沒鎖死的排前面
+_logs = []; _ol = m.log; m.log = lambda x: _logs.append(x)
+_E = lambda c, sc, lock, prev: dict(code=c, name="N" + c, score=sc, lu_lock=lock, I=dict(c=m.limit_up(prev), prev=prev))
+_pr = [_E("1", 90, True, 100), _E("2", 50, False, 100), _E("3", 95, True, 6000), _E("4", 80, True, 100), _E("5", 70, True, 100)]
+m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (False, "筆數 0 筆（還差 20 筆）"))
+_t = "\n".join(_logs)
+check("門檻沒過 → 寫試單名單和「先放現金」，不寫「可以買」", "試單名單" in _t and "先放現金" in _t and "還差 20 筆" in _t and "可以買" not in _t)
+check("通知順序：沒鎖死的在前、買不起一股的跳過、最多 3 檔", [l.split()[1][1:] for l in _logs if "・" in l] == ["2", "1", "4"])
+check("模擬單 AR 組和通知用同一個順序", [e["code"] for e in m.buy_order(_pr, 6000)][:3] == ["2", "1", "4"])
+_logs.clear(); m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (True, ""))
+check("門檻過了 → 才寫可以買", "可以買" in "\n".join(_logs) and "試單名單" not in "\n".join(_logs))
+m.log = _ol
+check("讀不到計分板 → 當作沒過門檻", m.gate_now("/nonexistent")[0] is False)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

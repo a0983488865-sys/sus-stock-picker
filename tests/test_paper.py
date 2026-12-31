@@ -931,6 +931,11 @@ F2_ = m.factor_review(_ok, _pol, F_["disabled"], "2027-06-01", live=m.live_rows(
 check("實戰成績恢復後自動恢復", F2_["disabled"] == [])
 F2_ = m.factor_review(_ok, _pol, [], "2027-02-01", live=m.live_rows(_lv("vol2", days=5, per=16)))
 check("實戰集中在 5 天、天數不夠時不停用", F2_["disabled"] == [])
+_c1 = [(dict(d=i % 20, f=["ma2060"]), -4.0 if i % 3 else 3.2) for i in range(60)] + [(dict(d=3, f=[]), 3.2) for _ in range(20)]
+check("實戰：對照組全擠在同一天 → 不停用", not m.live_review(_c1)["ma2060"]["drag"] and not m.live_review(_c1)["ma2060"]["enough"])
+_c2 = [(dict(d=d_, f=["ma2060"], state="多頭", sc=80, streak=1, nh=True, r={0.04: -4.0 if i % 3 else 3.2}, sure=False), 0) for i in range(4) for d_ in _days[:60]] + [
+       (dict(d=d_, f=[], state="多頭", sc=80, streak=1, nh=True, r={0.04: 3.2}, sure=False), 0) for d_ in (_days[5], _days[50]) for _ in range(25)]
+check("回測：對照組只有兩天 → 不停用", m.factor_review([x for x, _ in _c2], _pol, [], "2027-02-01")["disabled"] == [])
 _dup = dict(orders=[dict(code="1", d0="2027-01-04", mode="B", st="closed", ret=1.0, f=["lu"]), dict(code="1", d0="2027-01-04", mode="A", st="closed", ret=2.0, f=["lu"]),
                     dict(code="2", d0="2027-01-04", mode="A", st="closed", ret=2.5), dict(code="3", d0="2027-01-04", mode="S", st="closed", ret=2.6, f=["lu"]),
                     dict(code="4", d0="2027-01-04", mode="A", st="filled", f=["lu"]), dict(code="5", d0="2027-01-04", mode="AR", st="closed", ret=9.0, f=["lu"], real=False)])

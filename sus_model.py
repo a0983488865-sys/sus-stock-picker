@@ -2519,8 +2519,10 @@ def strategy_html(M):
     fx = STRAT.get("factors") or {}
     if fx:
         off = [FACTORS[k][0] for k in (fx.get("disabled") or []) if k in FACTORS]
-        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測和模擬單實戰成績，明顯拖累的條件自動停用、恢復正常就自動恢復；新增條件要使用者同意；停用＝不再加分，不是禁止買。成績假設收盤鎖漲停也買得到）：%s。最近檢查 %s。</p>" % (
+        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測和模擬單實戰成績，明顯拖累的條件自動停用；依實戰停用的，實戰恢復正常就自動恢復，依回測停用的要等回測資料更新才會變；新增條件要使用者同意；停用＝不再加分，不是禁止買。成績假設收盤鎖漲停也買得到）：%s。最近檢查 %s。</p>" % (
             h("目前停用：" + "、".join(off)) if off else "目前沒有停用任何條件", h(str(fx.get("updated") or ""))))
+        if off:
+            P.append("<p class='small'>⚠ 停用名單是看過成績才決定的，所以停用後回測數字變好不算證據，要看之後的實戰。</p>")
         fh = (fx.get("hist") or [])[-6:]
         if fh:
             P.append("<details><summary>條件停用／恢復紀錄</summary><ul>%s</ul></details>" % "".join(
@@ -3950,7 +3952,8 @@ def _fx_cmp(rows, has):
     """有／沒有某條件的比較：全期、前後兩半（依日期切一半）、只算確定買得到的"""
     def part(rs):
         w = [r for x, r in rs if has(x)]; o = [r for x, r in rs if not has(x)]
-        return dict(n=len(w), n0=len(o), win=round(sum(1 for r in w if r > 0) * 100 / len(w), 1) if w else 0.0,
+        nd = min(len(set(x["d"] for x, _ in rs if has(x))), len(set(x["d"] for x, _ in rs if not has(x))))
+        return dict(n=len(w), n0=len(o), nd=nd, win=round(sum(1 for r in w if r > 0) * 100 / len(w), 1) if w else 0.0,
                     avg=round(sum(w) / len(w), 2) if w else 0.0, avg0=round(sum(o) / len(o), 2) if o else 0.0,
                     diff=round((sum(w) / len(w) - sum(o) / len(o)), 2) if w and o else 0.0, t=round(_cluster_t(rs, has), 2))
     ds = sorted(set(x["d"] for x, _ in rows))
@@ -3987,7 +3990,8 @@ def live_review(rows):
         avg = sum(w) / len(w) if w else 0.0; avg0 = sum(o) / len(o) if o else 0.0
         t = _cluster_t(rows, has)
         days = len(set(x["d"] for x, _ in rows if has(x)))
-        enough = len(w) >= FX_LIVE_N and len(o) >= FX_LIVE_N0 and days >= FX_LIVE_DAYS
+        days0 = len(set(x["d"] for x, _ in rows if not has(x)))   # 對照組也要分散夠多天，否則擠在一兩天時 t 值會虛高、誤砍
+        enough = len(w) >= FX_LIVE_N and len(o) >= FX_LIVE_N0 and min(days, days0) >= FX_LIVE_DAYS
         bad = -t * sign
         worse = (win <= win0 - FX_LIVE_WIN or avg < 0) if sign > 0 else (win >= win0 + FX_LIVE_WIN or avg0 < 0)
         out[k] = dict(n=len(w), n0=len(o), days=days, win=round(win, 1), win0=round(win0, 1), avg=round(avg, 2), avg0=round(avg0, 2),
@@ -4018,7 +4022,7 @@ def factor_review(samples, pol, old_off, now, live=None, old_src=None, skip=()):
             continue
         A = _fx_cmp(rows, lambda x, k=k: k in x["f"])
         A.update(key=k, name=name, sign=sign)
-        enough = k not in skip and A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
+        enough = k not in skip and A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["nd"] >= FX_LIVE_DAYS and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
         # 「拖累」的方向：加分條件看 diff<0，扣分條件看 diff>0；統一成 bad＝對計分方向不利的程度
         bad = -A["diff"] * sign; bt = -A["t"] * sign
         both = (-A["h1"]["diff"] * sign) > 0 and (-A["h2"]["diff"] * sign) > 0
@@ -4064,7 +4068,7 @@ def factor_review(samples, pol, old_off, now, live=None, old_src=None, skip=()):
     for k, (name, fn) in FX_IDEAS.items():
         A = _fx_cmp(rows, lambda x, fn=fn: bool(x.get("x")) and fn(x["x"]))
         A.update(key=k, name=name)
-        enough = A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
+        enough = A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["nd"] >= FX_LIVE_DAYS and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
         same = (A["h1"]["diff"] > 0) == (A["h2"]["diff"] > 0) and A["h1"]["diff"] != 0
         A["suggest"] = ("加分" if A["diff"] > 0 else "扣分") if (enough and abs(A["diff"]) >= FX_DIFF and abs(A["t"]) >= FX_T and same) else None
         ideas.append(A)
@@ -4654,6 +4658,8 @@ def run_backtest(days=60, workers=4, outdir=None):
     WF = os.environ.get("SUS_WF") == "1"        # 滾動驗證模式：拉長資料、日K近似的樣本另外收集
     RNG = os.environ.get("SUS_RANGE") or "2y"     # 日K回溯範圍（60 分 K Yahoo 只給約 730 天，不受這個影響）
     UNSEAL = unsealed()
+    if DISABLED_F and not (WF or UNSEAL):
+        log("⚠ 目前停用條件：%s。名單是看過成績才決定的，這次回測若變好屬樣本內，不算證據" % "、".join(FACTORS[k][0] for k in sorted(DISABLED_F)))
     if (WF or UNSEAL) and DISABLED_F:   # 驗收、滾動驗證不套用停用名單：名單是看過後面的成績才決定的
         log("驗收／滾動驗證：不套用條件停用名單（%s）" % "、".join(sorted(DISABLED_F)))
         DISABLED_F.clear()

@@ -912,6 +912,46 @@ F_ = m.factor_review(_pen_s, _pol, [], "2026-12-31")
 check("扣分條件反而賺比較多 → 停用扣分", "near_high" in F_["disabled"])
 F_ = m.factor_review(_fs(None), _pol, ["lu"], "2026-12-31")
 check("「收漲停」是必要條件，不參加自動停用", "lu" not in F_["disabled"])
+# 實戰（模擬單）檢討
+def _lv(bad=None, days=20, per=5, seed=3):
+    R_ = _rnd.Random(seed); L_ = []
+    for i in range(days):
+        for j in range(per):
+            f_ = ["lu"] + [k for k in ("vol2", "nonstop") if R_.random() < 0.5]
+            win = R_.random() < (0.15 if bad in f_ else 0.8)
+            L_.append(dict(code="%d" % (1000 + j), d0=str(D(2027, 1, 1) + datetime.timedelta(days=i)), mode="AR", st="closed", ret=3.2 if win else -4.0, f=f_))
+    return dict(orders=L_)
+_ok = _fs(None)
+F_ = m.factor_review(_ok, _pol, [], "2027-02-01", live=m.live_rows(_lv("vol2")))
+check("實戰勝率只有一成多的條件會被停用，來源記實戰", F_["disabled"] == ["vol2"] and F_["src"] == {"vol2": "實戰"})
+F2_ = m.factor_review(_ok, _pol, F_["disabled"], "2027-02-08", live=m.live_rows(_lv("vol2")), old_src=F_["src"])
+check("實戰停用的不會因為回測正常就被放回來", F2_["disabled"] == ["vol2"] and not F2_["changes"])
+F2_ = m.factor_review(_ok, _pol, F_["disabled"], "2027-06-01", live=m.live_rows(_lv(None, days=60)), old_src=F_["src"])
+check("實戰成績恢復後自動恢復", F2_["disabled"] == [])
+F2_ = m.factor_review(_ok, _pol, [], "2027-02-01", live=m.live_rows(_lv("vol2", days=5, per=16)))
+check("實戰集中在 5 天、天數不夠時不停用", F2_["disabled"] == [])
+_dup = dict(orders=[dict(code="1", d0="2027-01-04", mode="B", st="closed", ret=1.0, f=["lu"]), dict(code="1", d0="2027-01-04", mode="A", st="closed", ret=2.0, f=["lu"]),
+                    dict(code="2", d0="2027-01-04", mode="A", st="closed", ret=2.0), dict(code="3", d0="2027-01-04", mode="S", st="closed", ret=2.0, f=["lu"]),
+                    dict(code="4", d0="2027-01-04", mode="A", st="filled", f=["lu"])])
+check("實戰：同檔同天只算一次、沒記條件／做空／未結算的不算", [r for _, r in m.live_rows(_dup)] == [2.0])
+F2_ = m.factor_review(_fs("vol2"), _pol, [], "2027-02-01", skip=("vol2",))
+check("資料不完整的條件這次不檢討", F2_["disabled"] == [])
+# 機制檔往返：暫停寫入時只更新 factors，policy 原封不動
+_old_path = m.STRAT_PATH; m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
+_pol0 = {"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04), "震盪": dict(on=True, min_score=35, max_streak=3, need_high=False, tp=0.04)}
+with open(m.STRAT_PATH, "w", encoding="utf-8") as f_: json.dump(dict(updated="2025-01-01", policy=_pol0), f_)
+_ls9 = m.load_strategy
+m.load_strategy = lambda: {}
+with contextlib.redirect_stdout(io.StringIO()):
+    m.optimize_strategy(_fs("vol2"), _days, write=True)
+with open(m.STRAT_PATH, encoding="utf-8") as f_: _st = json.load(f_)
+check("讀不到現行機制檔時不寫入（不會把參數洗掉）", _st["policy"] == _pol0 and "factors" not in _st)
+m.load_strategy = _ls0
+with contextlib.redirect_stdout(io.StringIO()):
+    m.optimize_strategy(_fs("vol2"), _days, write=True)
+with open(m.STRAT_PATH, encoding="utf-8") as f_: _st = json.load(f_)
+check("暫停寫入時 policy 不變、拖累的條件寫進機制檔並讀得回來", _st["policy"] == _pol0 and _st["updated"] == "2025-01-01" and m._disabled_factors(_st) == {"vol2"})
+m.STRAT_PATH = _old_path; m.load_strategy = _ls9
 # 計分：停用的條件不加分、不扣分，分數核對（加分−扣分＝總分）仍成立
 _I = dict(c=100.0, o=95.0, h=100.0, l=94.0, prev=91.0, pct=9.9, new_ath=False, new_high_250=True, new_high_120=True, new_high_60=True, limit_up=True, lu_streak=1,
           touched_lu=True, nonstop=False, ret10=12, ret5=8, lu_20=1, vol_ratio=3.0, lvl_cross=True, lvl_cross_level=100, above_ma20=True, above_ma60=True,

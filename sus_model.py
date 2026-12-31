@@ -2502,7 +2502,7 @@ def strategy_html(M):
     fx = STRAT.get("factors") or {}
     if fx:
         off = [FACTORS[k][0] for k in (fx.get("disabled") or []) if k in FACTORS]
-        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測成績，明顯拖累的條件自動停用、恢復正常就自動恢復；新增條件要使用者同意）：%s。最近檢查 %s。</p>" % (
+        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測和模擬單實戰成績，明顯拖累的條件自動停用、恢復正常就自動恢復；新增條件要使用者同意）：%s。最近檢查 %s。</p>" % (
             h("目前停用：" + "、".join(off)) if off else "目前沒有停用任何條件", h(str(fx.get("updated") or ""))))
         fh = (fx.get("hist") or [])[-6:]
         if fh:
@@ -3563,6 +3563,8 @@ def _walk_rows(j):
     w(j)
     return out
 
+DISP_HIST_BAD = []   # 處置股歷史這次有哪個市場抓不到（抓不到時處置股條件不檢討，資料是缺的）
+
 def disposal_history(d0, d1):
     recs = []
     urls = [("TW", "https://www.twse.com.tw/rwd/zh/announcement/punish?startDate=%s&endDate=%s&response=json" % (d0.strftime("%Y%m%d"), d1.strftime("%Y%m%d"))),
@@ -3580,6 +3582,7 @@ def disposal_history(d0, d1):
                 recs.append((code, ds[0], ds[-1])); n += 1
             log("處置股歷史 %s：%d 筆" % (mk, n))
         except Exception as e:
+            DISP_HIST_BAD.append(mk)
             log("⚠ 處置股歷史 %s 失敗：%s" % (mk, str(e)[:100]))
     return recs
 
@@ -3898,14 +3901,20 @@ def fx_feat(I):
                 gap=round((I["o"] / I["prev"] - 1) * 100, 2) if I.get("prev") else 0.0, lu20=I.get("lu_20", 0),
                 bias20=round((I["c"] / I["ma20"] - 1) * 100, 1) if I.get("ma20") else None)
 
-def _welch_t(a, b):
-    na, nb = len(a), len(b)
-    if na < 2 or nb < 2:
+def _cluster_t(rs, has):
+    """有／沒有某條件的平均差的 t 值，誤差按「天」分群：同一天的股票會一起漲跌，當成各自獨立會把 t 值灌大。rs＝[(樣本, 報酬)]"""
+    w = [r for x, r in rs if has(x)]; o = [r for x, r in rs if not has(x)]
+    if len(w) < 2 or len(o) < 2:
         return 0.0
-    ma_, mb_ = sum(a) / na, sum(b) / nb
-    va = sum((x - ma_) ** 2 for x in a) / (na - 1); vb = sum((x - mb_) ** 2 for x in b) / (nb - 1)
-    se = math.sqrt(va / na + vb / nb)
-    return (ma_ - mb_) / se if se > 0 else 0.0
+    mw, mo = sum(w) / len(w), sum(o) / len(o)
+    day = {}
+    for x, r in rs:
+        day[x["d"]] = day.get(x["d"], 0.0) + ((r - mw) / len(w) if has(x) else -(r - mo) / len(o))
+    G = len(day)
+    if G < 5:      # 天數太少，按天估不出誤差 → 當作不顯著
+        return 0.0
+    se = math.sqrt(sum(v * v for v in day.values()) * G / (G - 1))
+    return (mw - mo) / se if se > 0 else 0.0
 
 def _fx_rows(samples, pol):
     """每筆樣本用它那種盤本週的停利算報酬；只看會出手的盤（多頭、震盪）"""
@@ -3925,7 +3934,7 @@ def _fx_cmp(rows, has):
         w = [r for x, r in rs if has(x)]; o = [r for x, r in rs if not has(x)]
         return dict(n=len(w), n0=len(o), win=round(sum(1 for r in w if r > 0) * 100 / len(w), 1) if w else 0.0,
                     avg=round(sum(w) / len(w), 2) if w else 0.0, avg0=round(sum(o) / len(o), 2) if o else 0.0,
-                    diff=round((sum(w) / len(w) - sum(o) / len(o)), 2) if w and o else 0.0, t=round(_welch_t(w, o), 2))
+                    diff=round((sum(w) / len(w) - sum(o) / len(o)), 2) if w and o else 0.0, t=round(_cluster_t(rs, has), 2))
     ds = sorted(set(x["d"] for x, _ in rows))
     mid = ds[len(ds) // 2] if ds else None
     A = part(rows)
@@ -3933,10 +3942,50 @@ def _fx_cmp(rows, has):
     A["sure"] = part([t for t in rows if t[0].get("sure")])
     return A
 
-def factor_review(samples, pol, old_off, now):
+FX_DISP = ("disp", "disp2", "disp_out1", "disp_out2")
+FX_LIVE_N = 30        # 實戰：有這個條件的模擬單至少幾筆才檢討
+FX_LIVE_N0 = 15       # 實戰：沒有這個條件的至少幾筆（要有對照）
+FX_LIVE_DAYS = 10     # 實戰：至少分散在幾個交易日（避免一兩天的行情就決定）
+FX_LIVE_WIN = 15.0    # 實戰：勝率比「沒有這個條件的」差幾個百分點以上算明顯
+FX_LIVE_T = 3.5       # 實戰：t 值至少多少。模擬（180 筆、同天同漲跌）：2.0 每次檢討誤砍 24%、3.0 誤砍 2%、3.5 誤砍 0.5%，三者都抓得到勝率只有兩成的條件
+FX_LIVE_BACK = 1.0    # 實戰停用的：t 值回到這個以下就恢復
+
+def live_rows(led):
+    """模擬單做多組（A、AR、B）已結算、有記條件代號的單。同一檔同一天只算一次（A／AR 優先於 B）。"""
+    best = {}
+    for o in (led or {}).get("orders", []):
+        if o.get("mode") not in ("A", "AR", "B") or o.get("st") != "closed" or o.get("ret") is None or not isinstance(o.get("f"), list):
+            continue
+        k = (o["code"], o["d0"])
+        if k not in best or best[k].get("mode") == "B":
+            best[k] = o
+    return [(dict(d=o["d0"], f=o["f"]), o["ret"]) for o in best.values()]
+
+def live_review(rows):
+    """逐條看實戰（模擬單）成績：drag＝明顯拖累、still＝已停用的還算拖累、enough＝樣本夠"""
+    out = {}
+    for k, (name, sign) in FACTORS.items():
+        if k in FX_NO_TOUCH:
+            continue
+        has = lambda x, k=k: k in x["f"]
+        w = [r for x, r in rows if has(x)]; o = [r for x, r in rows if not has(x)]
+        win = sum(1 for r in w if r > 0) * 100.0 / len(w) if w else 0.0
+        win0 = sum(1 for r in o if r > 0) * 100.0 / len(o) if o else 0.0
+        avg = sum(w) / len(w) if w else 0.0; avg0 = sum(o) / len(o) if o else 0.0
+        t = _cluster_t(rows, has)
+        days = len(set(x["d"] for x, _ in rows if has(x)))
+        enough = len(w) >= FX_LIVE_N and len(o) >= FX_LIVE_N0 and days >= FX_LIVE_DAYS
+        bad = -t * sign
+        worse = (win <= win0 - FX_LIVE_WIN or avg < 0) if sign > 0 else (win >= win0 + FX_LIVE_WIN or avg0 < 0)
+        out[k] = dict(n=len(w), n0=len(o), days=days, win=round(win, 1), win0=round(win0, 1), avg=round(avg, 2), avg0=round(avg0, 2),
+                      diff=round(avg - avg0, 2), t=round(t, 2), enough=enough, drag=bool(enough and worse and bad >= FX_LIVE_T), still=bool(bad >= FX_LIVE_BACK))
+    return out
+
+def factor_review(samples, pol, old_off, now, live=None, old_src=None, skip=()):
     """逐條檢討計分條件。加分條件：有它的平均報酬明顯比沒有的差 → 停用（不加分）；
     扣分條件：有它的反而明顯比較好 → 停用（不扣分）。已停用的不再明顯就恢復。
-    回傳 dict(disabled, review, ideas, changes)。只用呼叫端給的樣本（必須是封存線以前的）。"""
+    兩個來源各自判斷：回測（samples，必須是封存線以前的）和實戰（live＝live_rows，模擬單事後真實結果）。
+    誰停用的就由誰的成績決定恢復（src），免得回測停在封存線、每週都把實戰停用的條件放回來。skip＝這次資料不完整、不檢討的條件。"""
     rows = _fx_rows(samples, pol)
     review = []
     for k, (name, sign) in FACTORS.items():
@@ -3944,7 +3993,7 @@ def factor_review(samples, pol, old_off, now):
             continue
         A = _fx_cmp(rows, lambda x, k=k: k in x["f"])
         A.update(key=k, name=name, sign=sign)
-        enough = A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
+        enough = k not in skip and A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
         # 「拖累」的方向：加分條件看 diff<0，扣分條件看 diff>0；統一成 bad＝對計分方向不利的程度
         bad = -A["diff"] * sign; bt = -A["t"] * sign
         both = (-A["h1"]["diff"] * sign) > 0 and (-A["h2"]["diff"] * sign) > 0
@@ -3952,16 +4001,28 @@ def factor_review(samples, pol, old_off, now):
         A["drag"] = bool(enough and bad >= FX_DIFF and bt >= FX_T and both)
         A["still"] = bool(enough and bt >= FX_T_BACK and both)   # 已停用的：還算拖累嗎
         review.append(A)
+    LV = live_review(live or [])
     off = set(k for k in old_off if k in FACTORS and k not in FX_NO_TOUCH)
+    src = {k: (old_src or {}).get(k, "回測") for k in off}
     changes = []
-    for A in review:   # 恢復：已停用但不再明顯拖累（樣本不夠時維持現狀，不亂動）
-        if A["key"] in off and A["enough"] and not A["still"]:
-            off.discard(A["key"]); changes.append(dict(date=now, key=A["key"], name=A["name"], act="恢復", diff=A["diff"], t=A["t"], n=A["n"]))
-    new = sorted([A for A in review if A["drag"] and A["key"] not in off], key=lambda A: -abs(A["t"]))
+    def chg(act, k, frm, S_):
+        changes.append(dict(date=now, key=k, name=FACTORS[k][0], act=act, src=frm, diff=S_["diff"], t=S_["t"], n=S_["n"], win=S_["win"]))
+    new = []
+    for A in review:
+        k = A["key"]; L = LV[k]; A["live"] = L
+        if k in off:   # 恢復：看當初停用它的那個來源；樣本不夠時維持現狀，不亂動
+            S_ = L if src[k] == "實戰" else A
+            if S_["enough"] and not S_["still"]:
+                off.discard(k); chg("恢復", k, src.pop(k), S_)
+        elif L["drag"]:
+            new.append((2, abs(L["t"]), k, "實戰", L))    # 實戰拖累優先處理
+        elif A["drag"]:
+            new.append((1, abs(A["t"]), k, "回測", A))
+    new.sort(key=lambda z: (-z[0], -z[1]))
     room = max(0, min(FX_MAX_NEW, FX_MAX_OFF - len(off)))
-    for A in new[:room]:
-        off.add(A["key"]); changes.append(dict(date=now, key=A["key"], name=A["name"], act="停用", diff=A["diff"], t=A["t"], n=A["n"], win=A["win"]))
-    held = [A["key"] for A in new[room:]]
+    for _, _, k, frm, S_ in new[:room]:
+        off.add(k); src[k] = frm; chg("停用", k, frm, S_)
+    held = [z[2] for z in new[room:]]
     ideas = []
     for k, (name, fn) in FX_IDEAS.items():
         A = _fx_cmp(rows, lambda x, fn=fn: bool(x.get("x")) and fn(x["x"]))
@@ -3970,7 +4031,7 @@ def factor_review(samples, pol, old_off, now):
         same = (A["h1"]["diff"] > 0) == (A["h2"]["diff"] > 0) and A["h1"]["diff"] != 0
         A["suggest"] = ("加分" if A["diff"] > 0 else "扣分") if (enough and abs(A["diff"]) >= FX_DIFF and abs(A["t"]) >= FX_T and same) else None
         ideas.append(A)
-    return dict(disabled=sorted(off), review=review, ideas=ideas, changes=changes, held=held, n=len(rows))
+    return dict(disabled=sorted(off), src=src, review=review, ideas=ideas, changes=changes, held=held, n=len(rows), live_n=len(live or []))
 
 def factor_log(F):
     log("==== 條件自動糾錯（逐條比較有／沒有這個條件，%d 筆樣本，封存期以前）====" % F["n"])
@@ -3980,8 +4041,15 @@ def factor_log(F):
         tag = "停用中" if A["key"] in F["disabled"] else ("樣本不足" if not A["enough"] else "正常")
         log("  FACTOR %s %s｜有 %d 筆 勝率 %.0f%% 平均 %+.2f%%｜沒有 %d 筆 平均 %+.2f%%｜差 %+.2f t=%+.1f｜前半 %+.2f 後半 %+.2f｜確定買得到 差 %+.2f（%d 筆）｜%s" % (
             A["key"], A["name"], A["n"], A["win"], A["avg"], A["n0"], A["avg0"], A["diff"], A["t"], A["h1"]["diff"], A["h2"]["diff"], A["sure"]["diff"], A["sure"]["n"], tag))
+    log("  實戰（模擬單有記條件的已結算單 %d 筆，2026-12-31 起才開始記）：有 ≥%d 筆、分散 ≥%d 天，勝率差 ≥%.0f 個百分點或平均虧錢，而且 t ≥%.1f → 停用" % (
+        F["live_n"], FX_LIVE_N, FX_LIVE_DAYS, FX_LIVE_WIN, FX_LIVE_T))
+    for A in F["review"]:
+        L = A["live"]
+        if L["n"]:
+            log("  LIVE %s %s｜有 %d 筆（%d 天）勝率 %.0f%% 平均 %+.2f%%｜沒有 %d 筆 勝率 %.0f%% 平均 %+.2f%%｜t=%+.1f｜%s" % (
+                A["key"], A["name"], L["n"], L["days"], L["win"], L["avg"], L["n0"], L["win0"], L["avg0"], L["t"], "拖累" if L["drag"] else ("正常" if L["enough"] else "樣本不足")))
     for c in F["changes"]:
-        log("  FACTOR_CHANGE %s %s（%s）：有它的平均比沒有的差 %+.2f 個百分點、t=%+.1f、%d 筆" % (c["act"], c["name"], c["key"], c["diff"], c["t"], c["n"]))
+        log("  FACTOR_CHANGE %s %s（%s，依%s）：有它的和沒有的平均差 %+.2f 個百分點、t=%+.1f、%d 筆" % (c["act"], c["name"], c["key"], c["src"], c["diff"], c["t"], c["n"]))
     if F["held"]:
         log("  ⚠ 還有 %s 也達到停用標準，但每週新停用或同時停用的上限到了，先不動（要人看）" % "、".join(F["held"]))
     for A in F["ideas"]:
@@ -3991,8 +4059,8 @@ def factor_log(F):
 
 def _fx_slim(F, old):
     keep = ("key", "name", "n", "n0", "win", "avg", "avg0", "diff", "t")
-    return dict(disabled=F["disabled"], updated=old.get("updated_f"),
-                review=[dict({k: A[k] for k in keep}, sign=A["sign"], h1=A["h1"]["diff"], h2=A["h2"]["diff"], sure=A["sure"]["diff"], enough=A["enough"]) for A in F["review"]],
+    return dict(disabled=F["disabled"], src=F["src"], live_n=F["live_n"],
+                review=[dict({k: A[k] for k in keep}, sign=A["sign"], h1=A["h1"]["diff"], h2=A["h2"]["diff"], sure=A["sure"]["diff"], enough=A["enough"], live=A["live"]) for A in F["review"]],
                 ideas=[dict({k: A[k] for k in keep}, h1=A["h1"]["diff"], h2=A["h2"]["diff"], suggest=A["suggest"]) for A in F["ideas"]],
                 hist=((old.get("hist") or []) + F["changes"])[-40:], held=F["held"])
 
@@ -4098,7 +4166,14 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
     try:
         pol = {st: dict(DEFAULT_POLICY, **((old.get("policy") or {}).get(st) or {})) for st in ("多頭", "震盪")}
         of = old.get("factors") or {}
-        F = factor_review(samples, pol, of.get("disabled") or [], now)
+        try:
+            with open(os.path.join(HERE, "data", "paper.json"), encoding="utf-8") as f:
+                lv = live_rows(json.load(f))
+        except Exception as ex:
+            lv = []; log("⚠ 讀不到模擬單帳本，這次不檢討實戰成績：%s" % str(ex)[:60])
+        if DISP_HIST_BAD:
+            log("⚠ 處置股歷史缺 %s：這次處置股相關條件不用回測檢討" % "、".join(sorted(set(DISP_HIST_BAD))))
+        F = factor_review(samples, pol, of.get("disabled") or [], now, live=lv, old_src=of.get("src"), skip=FX_DISP if DISP_HIST_BAD else ())
         factor_log(F)
         out["factors"] = _fx_slim(F, of)
         out["factors"]["updated"] = now
@@ -4111,8 +4186,10 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
         write = False
         fx_only = "factors" in out
     if fx_only:
-        cur = load_strategy() or old
-        if cur.get("factors") != out["factors"]:
+        cur = load_strategy()
+        if not cur.get("policy"):   # 讀不到現行參數就不寫，免得把 policy 洗掉
+            log("⚠ 讀不到現行機制檔，這次不寫入條件自動糾錯")
+        elif cur.get("factors") != out["factors"]:
             cur = dict(cur, factors=out["factors"])
             os.makedirs(os.path.dirname(STRAT_PATH), exist_ok=True)
             with open(STRAT_PATH, "w", encoding="utf-8") as f:

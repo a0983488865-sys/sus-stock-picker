@@ -689,6 +689,11 @@ check("真錢門檻：60 筆但只有 19 天 → 沒過", _ok(GT([3] * 18 + [6],
 _g = GT([1] * 19 + [50], lambda i, k: 5.0 if i == 19 else -1.0)
 check("真錢門檻：一天 50 筆全賺、其他 19 天都賠 → 逐筆看很漂亮，每日平均擋下來（勝率 5%、平均 −0.70%）", _ok(_g) == [True, True, False, False] and _g["items"][2]["now"] == "5.0%" and _g["items"][3]["now"] == "-0.70%")
 check("真錢門檻：平均剛好 +1.00% 不算過（要高於）、勝率剛好 60% 算過", _ok(GT([5] * 20, lambda i, k: 3.0 if k < 3 else -2.0)) == [True, True, True, False])
+_base = [SO("x%d" % i, "A", str(D(2026, 9, 1) + datetime.timedelta(days=i % 20)), str(D(2026, 9, 2) + datetime.timedelta(days=i % 20)), 2.0 if i % 3 else -1.0, qlu=False) for i in range(60)]
+_noise = [SO("n%d" % i, md, "2026-11-%02d" % (1 + i), "2026-11-%02d" % (2 + i), rt, **kw) for i, (md, rt, kw) in enumerate(
+    [("A", 90.0, dict(qlu=True)), ("A", -90.0, dict(qlu=None)), ("A", 90.0, dict(qlu=False, real=False)), ("A", 90.0, dict(qlu=True, real=True)), ("AR", -90.0, dict(qlu=False)), ("B", 90.0, {}), ("T", 90.0, dict(qlu=False))])]
+_nw = lambda o: [x["now"] for x in m.build_scoreboard(dict(orders=o, start="2026-09-01", updated="2026-12-22"), {}, {}, [], now="t")["gate"]["items"]]
+check("真錢門檻：鎖漲停、沒成交、還沒判斷、其他組的單混進來，四項數字都不變", _nw(_base) == _nw(_base + _noise) and _nw(_base)[:2] == ["60 筆", "20 天"])
 _g0 = m.build_scoreboard(dict(orders=[], start="2026-09-01"), {}, {}, [], now="t")["gate"]
 check("真錢門檻：沒有資料 → 四項都沒過、不出錯", _ok(_g0) == [False] * 4 and not _g0["passed"])
 pg = m.scoreboard_page(SB)
@@ -963,9 +968,9 @@ m.BARS.clear(); m.BARS.update(_ob); m._yahoo = _oy; m.http_json = _om
 _logs = []; _ol = m.log; m.log = lambda x: _logs.append(x)
 _E = lambda c, sc, lock, prev: dict(code=c, name="N" + c, score=sc, lu_lock=lock, I=dict(c=m.limit_up(prev), prev=prev))
 _pr = [_E("1", 90, True, 100), _E("2", 50, False, 100), _E("3", 95, True, 6000), _E("4", 80, True, 100), _E("5", 70, True, 100)]
-m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (False, "筆數 0 筆（還差 20 筆）"))
+m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (False, "筆數 0 筆（還差 60 筆）"))
 _t = "\n".join(_logs)
-check("門檻沒過 → 寫試單名單和「先放現金」，不寫「可以買」", "試單名單" in _t and "先放現金" in _t and "還差 20 筆" in _t and "可以買" not in _t)
+check("門檻沒過 → 寫試單名單和「先放現金」，不寫「可以買」", "試單名單" in _t and "先放現金" in _t and "還差 60 筆" in _t and "可以買" not in _t)
 check("通知順序：沒鎖死的在前、買不起一股的跳過、最多 3 檔", [l.split()[1][1:] for l in _logs if "・" in l] == ["2", "1", "4"])
 check("模擬單 AR 組和通知用同一個順序", [e["code"] for e in m.buy_order(_pr, 6000)][:3] == ["2", "1", "4"])
 _logs.clear(); m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (True, ""))

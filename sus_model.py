@@ -396,8 +396,10 @@ def close_fill(prev_close, day_bar, mode="cons"):
         return day_bar["l"] < day_bar["c"] - 1e-6, True
     return False, True
 
-def fetch_history(code, mkt_hint=None):
-    """回傳 (日K bars, 歷史最高價, 市場)"""
+def fetch_history(code, mkt_hint=None, asof=None):
+    """回傳 (日K bars, 歷史最高價, 市場)。asof＝清單日期：「本月以前」要看清單日期的月份，不是執行當下的月份
+    （2027-01-01 凌晨重跑 12/31 清單時，曾把 12 月當成「以前」，當天創的歷史新高被自己擋掉，4 檔各少 8 分）"""
+    asof = asof or datetime.date.today()
     os.makedirs(CACHE_DIR, exist_ok=True)
     order = ["TW", "TWO"] if mkt_hint != "TWO" else ["TWO", "TW"]
     err = None
@@ -409,7 +411,7 @@ def fetch_history(code, mkt_hint=None):
                 raise RuntimeError("資料太少")
             # 歷史最高（月K，快取一天）
             # 歷史最高只看「本月以前」的月K，整個月都不會變 → 快取以月份為單位（GitHub Actions 用 actions/cache 保存）
-            cf = os.path.join(CACHE_DIR, "ath_%s_%s.json" % (sym, datetime.date.today().strftime("%Y-%m")))
+            cf = os.path.join(CACHE_DIR, "ath_%s_%s.json" % (sym, asof.strftime("%Y-%m")))
             ath = None
             if os.path.exists(cf):
                 try:
@@ -420,7 +422,7 @@ def fetch_history(code, mkt_hint=None):
                 try:
                     mb, _ = _yahoo(sym, "max", "1mo")
                     # 不含本月（避免本月含今天）
-                    this_month = datetime.date.today().replace(day=1)
+                    this_month = asof.replace(day=1)
                     ath = max([b["h"] for b in mb if b["d"] < this_month] or [0])
                     json.dump({"ath": ath}, open(cf, "w", encoding="utf-8"))
                     ATH_STAT["fetch"] += 1
@@ -1310,7 +1312,7 @@ def is_stock(code):
 
 def analyze(code, snap, disp, M, today):
     s = snap.get(code)
-    bars, ath, mk = fetch_history(code, s["mkt"] if s else None)
+    bars, ath, mk = fetch_history(code, s["mkt"] if s else None, today)
     bars = merge_today(bars, s)
     BARS[code] = bars
     I = indicators(bars, ath)

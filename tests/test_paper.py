@@ -956,5 +956,13 @@ check("門檻過了 → 才寫可以買", "可以買" in "\n".join(_logs) and "�
 m.log = _ol
 check("讀不到計分板 → 當作沒過門檻", m.gate_now("/nonexistent")[0] is False)
 
+# 跨月凌晨重跑上個月最後一天的清單：歷史最高不能含清單日期那個月
+_sp2 = importlib.util.spec_from_file_location("m2", os.path.join(HERE, "..", "sus_model.py")); _m2 = importlib.util.module_from_spec(_sp2); _sp2.loader.exec_module(_m2)
+import tempfile
+_m2.CACHE_DIR = tempfile.mkdtemp()
+_m2._yahoo = lambda sym, rng, itv, adj=False: ([bar(D(2026, 11, 1), 1, 100, 1, 90), bar(D(2026, 12, 1), 1, 150, 1, 149)] if itv == "1mo" else [bar(D(2026, 11, 1) + datetime.timedelta(days=i), 90, 91, 89, 90) for i in range(40)], {})
+check("跨月重跑：12/31 清單的歷史最高只看 11 月以前，1 月的清單才含 12 月",
+      _m2.fetch_history("1101", "TW", D(2026, 12, 31))[1] == 100 and _m2.fetch_history("1101", "TW", D(2027, 1, 4))[1] == 150)
+
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

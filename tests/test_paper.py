@@ -1,6 +1,6 @@
 """模擬單帳本與漲停判斷的離線測試（不連網，網路呼叫全部換成假資料）。
 執行：python tests/test_paper.py（改到 update_paper / merge_today / indicators 前後都要跑）"""
-import os, sys, copy, datetime, importlib.util
+import os, sys, copy, datetime, importlib.util, json
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("m", os.path.join(HERE, "..", "sus_model.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -178,7 +178,10 @@ m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
 _paused = m.OPT_WRITE_PAUSED
 with contextlib.redirect_stdout(io.StringIO()):
     m.optimize_strategy(samp, tdays, write=True)
-check("每週優化暫停寫入時，write=True 也不寫 strategy.json", bool(_paused) and not os.path.exists(m.STRAT_PATH))
+def _pol_written():
+    if not os.path.exists(m.STRAT_PATH): return False
+    with open(m.STRAT_PATH, encoding="utf-8") as f_: return "policy" in json.load(f_)
+check("每週優化暫停寫入時，write=True 也不寫挑參數的結果（只可能寫條件自動糾錯）", bool(_paused) and not _pol_written())
 _s0 = m.STRAT; m.STRAT = dict(updated="2026-12-16", period=["2025-12-18", "2026-12-15"], policy={}, stats={})
 check("網站本週機制卡片標示暫停寫入", "暫停寫入" in m.strategy_html({"state": "多頭"}))
 m.STRAT = _s0
@@ -875,6 +878,54 @@ _p2 = lambda x: CC.check_page("", x)[0]
 check("內容檢查：買不到的單沒標「假設買得到」抓得到，有標不誤報",
       len(_p2("A 尾盤版 4 筆、勝率 100% 平均 +5.34% 每月成績（用本週參數回看，勝率開始變差就代表機制在失效） 月份 多頭")) == 2
       and not _p2("A 尾盤版 4 筆、勝率 100%（假設買得到） 平均 +5.34% 每月成績（用本週參數回看，勝率開始變差就代表機制在失效） ⚠ 假設收盤鎖漲停也買得到，實際"))
+
+# ---- 條件自動糾錯（factor_review）：只有樣本夠、差很多、前後兩半一致的才停用；不夠的不動；停用的恢復正常就恢復
+import random as _rnd
+_rnd.seed(7)
+_days = [D(2025, 7, 1) + datetime.timedelta(days=k) for k in range(300)]
+def _fs(bad_key=None, noise_key=None, n_per=8):
+    out = []
+    for d_ in _days:
+        for _ in range(n_per):
+            f_ = [k for k in ("vol2", "nonstop", "ma2060", "near_high") if _rnd.random() < 0.3]
+            r_ = _rnd.gauss(2.0, 4.0)
+            if bad_key and bad_key in f_: r_ -= 3.0
+            out.append(dict(d=d_, state="多頭", sc=60, streak=1, nh=False, ld1=False, r={0.04: r_, 0.06: r_, 0.08: r_}, f=f_, sure=True,
+                            x=dict(c=50, ret20=10, vr=2, gap=1, lu20=1, bias20=5)))
+    return out
+_pol = {"多頭": dict(m.DEFAULT_POLICY, tp=0.04), "震盪": dict(m.DEFAULT_POLICY, tp=0.04)}
+F_ = m.factor_review(_fs("vol2"), _pol, [], "2026-12-31")
+check("拖累的加分條件（vol2 每筆少賺 3%）會被停用", "vol2" in F_["disabled"] and any(c["key"] == "vol2" and c["act"] == "停用" for c in F_["changes"]))
+check("沒有拖累的條件不會被誤砍（nonstop、ma2060、near_high）", not ({"nonstop", "ma2060", "near_high"} & set(F_["disabled"])))
+F_ = m.factor_review(_fs(None), _pol, [], "2026-12-31")
+check("全部條件都沒差時一條都不停用", F_["disabled"] == [])
+F_ = m.factor_review(_fs(None), _pol, ["vol2"], "2026-12-31")
+check("已停用的條件，成績恢復正常就自動恢復", "vol2" not in F_["disabled"] and any(c["key"] == "vol2" and c["act"] == "恢復" for c in F_["changes"]))
+_small = [x for x in _fs("vol2") if x["d"] < D(2025, 7, 11)]
+F_ = m.factor_review(_small, _pol, ["ma2060"], "2026-12-31")
+check("樣本不夠時不停用、也不恢復（維持現狀）", "vol2" not in F_["disabled"] and "ma2060" in F_["disabled"])
+_pen_s = _fs(None)
+for x in _pen_s:
+    if "near_high" in x["f"]:
+        x["r"] = {k: v + 3.0 for k, v in x["r"].items()}
+F_ = m.factor_review(_pen_s, _pol, [], "2026-12-31")
+check("扣分條件反而賺比較多 → 停用扣分", "near_high" in F_["disabled"])
+F_ = m.factor_review(_fs(None), _pol, ["lu"], "2026-12-31")
+check("「收漲停」是必要條件，不參加自動停用", "lu" not in F_["disabled"])
+# 計分：停用的條件不加分、不扣分，分數核對（加分−扣分＝總分）仍成立
+_I = dict(c=100.0, o=95.0, h=100.0, l=94.0, prev=91.0, pct=9.9, new_ath=False, new_high_250=True, new_high_120=True, new_high_60=True, limit_up=True, lu_streak=1,
+          touched_lu=True, nonstop=False, ret10=12, ret5=8, lu_20=1, vol_ratio=3.0, lvl_cross=True, lvl_cross_level=100, above_ma20=True, above_ma60=True,
+          back_ma60=False, gap_to_high=-1, falling=False, limit_down=False, new_low=False, below_ma240=False, ld_streak=0, left_mountain=False,
+          left_peak=0, just_under_lvl=False, lvl_above=150, lu_opened=False, drop_from_high60=0, high_250=99, ath=120, ma20=90, ma60=85, ma240=80)
+m.group_note = lambda code, M: None
+m.DISABLED_F = set()
+e0 = m.evaluate("9999", "測試", dict(_I), {}, {"state": "多頭"}, D(2026, 12, 31))
+m.DISABLED_F = {"vol2"}
+e1 = m.evaluate("9999", "測試", dict(_I), {}, {"state": "多頭"}, D(2026, 12, 31))
+m.DISABLED_F = set()
+check("停用 vol2 後少 8 分、仍記得觸發過 vol2", e0["score"] - e1["score"] == 8 and "vol2" in e1["fk"] and any("已自動停用" in w for w in e1["warns"]))
+check("停用後加分理由清單沒有它、分數核對一致", sum(p for p, _ in e1["reasons"]) == e1["score"])
+
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

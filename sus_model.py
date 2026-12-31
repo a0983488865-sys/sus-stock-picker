@@ -758,6 +758,27 @@ def load_strategy():
 
 STRAT = load_strategy()
 
+# ---- 條件自動糾錯（2026-12-31 使用者要求：成績明顯拖累的條件自動停用，不必等他同意；新增條件仍要他同意）
+# 每個加分／扣分條件一個代號。每週優化用回測樣本逐條比較「有這個條件」和「沒有」的成績（factor_review），
+# 明顯拖累就把代號寫進 strategy.json 的 factors.disabled，每日清單和盤中版計分時就不算它（加分不加、扣分不扣）。
+# 排除條件（跌停、破底、年線下、跌不停、連續跌停）和「左邊有山」是安全規則兼濾網，不參加自動停用。
+FACTORS = {
+    "ath": ("破歷史新高", 1), "h250": ("破一年新高", 1), "h120": ("破半年波段新高", 1), "h60": ("破三個月波段新高", 1),
+    "lu": ("今天收漲停", 1), "lu2": ("連續漲停", 1), "touch": ("盤中曾觸及漲停", 1), "big6": ("今天大漲 6% 以上", 1),
+    "nonstop": ("漲不停", 1), "lu20": ("近 20 天漲停 3 次以上", 1), "vol2": ("成交量突然放大", 1), "lvl": ("站上整數關卡", 1),
+    "ma2060": ("站上月線與季線", 1), "backma60": ("剛站回季線", 1), "disp": ("強勢處置股", 1), "disp2": ("連續處置", 1),
+    "disp_out1": ("明天出關（處置最後一天）", 1), "disp_out2": ("後天出關", 1),
+    "near_high": ("距前高只差一點（扣分）", -1), "under_lvl": ("接近整數關卡（扣分）", -1), "lu_open": ("連續漲停後打開（扣分）", -1),
+}
+FX_NO_TOUCH = ("lu",)   # 「收漲停」是買進候選的必要條件（濾網也要求），樣本全都有它，沒有對照組，不檢討
+
+def _disabled_factors(st=None):
+    st = STRAT if st is None else st
+    d = ((st or {}).get("factors") or {}).get("disabled") or []
+    return set(k for k in d if k in FACTORS and k not in FX_NO_TOUCH)
+
+DISABLED_F = _disabled_factors()
+
 PAUSE = {}   # 緊急煞車：{狀態: {since, why, policy}}，存在模擬單帳本 led["pause"]；解除日記在 led["brake_reset"]
 
 BRAKE_N, BRAKE_MIN_WIN, BRAKE_MAX_LOSS = 6, 3, -6.0   # 最近 6 筆勝不到 3 筆、或累計虧超過 6% → 暫停
@@ -888,40 +909,50 @@ def evaluate(code, name, I, disp, M, today):
     W = []   # 警示/扣分
     X = []   # 排除（避開）
     sc = 0
-    def add(p, txt):
+    F = []   # 觸發的條件代號（停用的也記，給每週檢討用）
+    def add(p, txt, key):
         nonlocal sc
+        F.append(key)
+        if key in DISABLED_F:
+            W.append("（已自動停用，不加分）%s" % txt); return
         sc += p; R.append((p, txt))
+    def pen(p, txt, key):
+        nonlocal sc
+        F.append(key)
+        if key in DISABLED_F:
+            W.append("（已自動停用，不扣分）%s" % txt); return
+        W.append("−%d %s" % (p, txt)); sc -= p
 
     c = I["c"]
     # ---- 加分：三大主軸 漲停 / 破新高 / 漲不停
     if I["new_ath"]:
-        add(30, "破歷史新高（上檔沒有套牢壓力，天燈理論）")
+        add(30, "破歷史新高（上檔沒有套牢壓力，天燈理論）", "ath")
     elif I["new_high_250"]:
-        add(22, "破一年新高")
+        add(22, "破一年新高", "h250")
     elif I["new_high_120"]:
-        add(15, "破半年波段新高")
+        add(15, "破半年波段新高", "h120")
     elif I["new_high_60"]:
-        add(8, "破三個月波段新高")
+        add(8, "破三個月波段新高", "h60")
     if I["limit_up"]:
-        add(20, "今天收漲停")
+        add(20, "今天收漲停", "lu")
         if I["lu_streak"] >= 2:
-            add(15, "連續 %d 根漲停（連 2 根漲停 + 破新高最強）" % I["lu_streak"])
+            add(15, "連續 %d 根漲停（連 2 根漲停 + 破新高最強）" % I["lu_streak"], "lu2")
     elif I["touched_lu"]:
-        add(5, "盤中曾觸及漲停")
+        add(5, "盤中曾觸及漲停", "touch")
     elif I["pct"] >= 6:
-        add(6, "今天大漲 %.1f%%（接近漲停）" % I["pct"])
+        add(6, "今天大漲 %.1f%%（接近漲停）" % I["pct"], "big6")
     if I["nonstop"]:
-        add(12, "漲不停（近10日 %+.0f%%，近5日 %+.0f%%）" % (I["ret10"], I["ret5"]))
+        add(12, "漲不停（近10日 %+.0f%%，近5日 %+.0f%%）" % (I["ret10"], I["ret5"]), "nonstop")
     if I["lu_20"] >= 3 and not (I["limit_up"] and I["lu_streak"] >= I["lu_20"]):
-        add(5, "近 20 天漲停 %d 次（股性活潑）" % I["lu_20"])
+        add(5, "近 20 天漲停 %d 次（股性活潑）" % I["lu_20"], "lu20")
     if I["vol_ratio"] >= 2:
-        add(8, "成交量突然放大（約 20 日均量 %.1f 倍）" % I["vol_ratio"])
+        add(8, "成交量突然放大（約 20 日均量 %.1f 倍）" % I["vol_ratio"], "vol2")
     if I["lvl_cross"]:
-        add(8, "站上整數關卡 %s" % fmt(I["lvl_cross_level"]))
+        add(8, "站上整數關卡 %s" % fmt(I["lvl_cross_level"]), "lvl")
     if I["above_ma20"] and I["above_ma60"]:
-        add(4, "站上月線與季線")
+        add(4, "站上月線與季線", "ma2060")
     if I["back_ma60"]:
-        add(6, "剛站回季線（書：站回季線可買）")
+        add(6, "剛站回季線（書：站回季線可買）", "backma60")
     # ---- 處置股
     d = disp.get(code)
     dinfo = None
@@ -935,17 +966,17 @@ def evaluate(code, name, I, disp, M, today):
             weak = I["falling"] or I["gap_to_high"] > 30
             if (near_high or I["lu_20"] >= 2) and not weak:
                 pos = "創新高" if I["gap_to_high"] <= 0 else "再漲 %.0f%% 才回到一年高點" % I["gap_to_high"]
-                add(15, "強勢處置股（處置到 %s，%s，近20天漲停 %d 次）" % (end.strftime("%m/%d"), pos, I["lu_20"]))
+                add(15, "強勢處置股（處置到 %s，%s，近20天漲停 %d 次）" % (end.strftime("%m/%d"), pos, I["lu_20"]), "disp")
                 if d.get("times", 1) >= 2:
-                    add(5, "連續處置（飆股中的飆股）")
+                    add(5, "連續處置（飆股中的飆股）", "disp2")
             elif weak:
                 W.append("處置中但已轉弱（%s），不算強勢處置股" % ("跌不停、近5日 %+.0f%%" % I["ret5"] if I["falling"] else "再漲 %.0f%% 才回到一年高點" % I["gap_to_high"]))
             else:
                 W.append("處置中但不在高檔（再漲 %.0f%% 才回到一年高點），強度不足" % I["gap_to_high"])
             if days_left == 0:
-                add(10, "今天是處置最後一天：明天出關（易漲難跌）")
+                add(10, "今天是處置最後一天：明天出關（易漲難跌）", "disp_out1")
             elif days_left == 1:
-                add(6, "明天是處置最後一天，後天出關")
+                add(6, "明天是處置最後一天，後天出關", "disp_out2")
     # ---- 排除條件（避開）
     if I["limit_down"]:
         X.append("今天跌停（跌停一定賣、不買跌停）")
@@ -962,14 +993,11 @@ def evaluate(code, name, I, disp, M, today):
         W.append("−15 左邊有山：一年內前高 %s 在上方，上檔有套牢壓力（硬要買只掛接近跌停或前波低點）" % fmt(I["left_peak"]))
         sc -= 15
     elif not I["new_high_250"] and 0 < I["gap_to_high"] <= 3:
-        W.append("−8 距前高 %s 只差 %.1f%%：差一點不買，確認突破前高才進" % (fmt(I["high_250"]), I["gap_to_high"]))
-        sc -= 8
+        pen(8, "距前高 %s 只差 %.1f%%：差一點不買，確認突破前高才進" % (fmt(I["high_250"]), I["gap_to_high"]), "near_high")
     if I["just_under_lvl"] and not I["lvl_cross"]:
-        W.append("−6 接近整數關卡 %s（壓力），不追、宜低掛；要站上 %s 以上才算突破" % (fmt(I["lvl_above"]), fmt(I["lvl_above"] + tick(I["lvl_above"]))))
-        sc -= 6
+        pen(6, "接近整數關卡 %s（壓力），不追、宜低掛；要站上 %s 以上才算突破" % (fmt(I["lvl_above"]), fmt(I["lvl_above"] + tick(I["lvl_above"]))), "under_lvl")
     if I["lu_opened"]:
-        W.append("−10 連續漲停後今天打開：持有者要拔檔")
-        sc -= 10
+        pen(10, "連續漲停後今天打開：持有者要拔檔", "lu_open")
     if I["limit_up"] and not I["new_high_250"]:
         W.append("漲停但沒破新高，上檔有壓力，宜低掛不追")
     if I["pct"] >= 9 and I["drop_from_high60"] > 0 and I["h"] > I["c"] * 1.03:
@@ -1065,7 +1093,7 @@ def evaluate(code, name, I, disp, M, today):
     if gn:
         W.append(gn) if verdict in ("買進候選", "觀察") else None
     return dict(code=code, name=name, score=sc, verdict=verdict, reasons=R, warns=W, excl=X,
-                buy=buy, stop=stop, take=take, I=I, disp=dinfo)
+                buy=buy, stop=stop, take=take, I=I, disp=dinfo, fk=F)
 
 # ---------------------------------------------------------------- 報告
 CSS = """
@@ -1593,17 +1621,17 @@ def update_paper(evals, sdate, state=None, turn_on=False):
                     locked = len(bars) >= 2 and is_limit_up(ref_price(bars, len(bars) - 1), tb) and tb["l"] >= tb["c"] - 1e-6
                     if locked:  # 一字鎖死（整天沒打開）：尾盤排隊幾乎買不到
                         led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
-                                                  sc=x["s"], st="unfilled", mode="A", note="一字鎖死買不到", tp=tp13))
+                                                  sc=x["s"], st="unfilled", mode="A", note="一字鎖死買不到", tp=tp13, f=x.get("f")))
                         continue
                     led["orders"].append(dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None,
-                                              sc=x["s"], st="filled", buy=tb["c"], mode="A", lock=bool(x.get("lock")), tp=tp13))
+                                              sc=x["s"], st="filled", buy=tb["c"], mode="A", lock=bool(x.get("lock")), tp=tp13, f=x.get("f")))
             log("模擬單：記錄尾盤版 %d 檔" % len(intra.get("picks", [])))
             for x in intra.get("picks_r", []):
                 bars = BARS.get(x["code"])
                 if bars and bars[-1]["d"] == today:
                     tb = bars[-1]
                     locked = len(bars) >= 2 and is_limit_up(ref_price(bars, len(bars) - 1), tb) and tb["l"] >= tb["c"] - 1e-6
-                    o_ = dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None, sc=x["s"], mode="AR", lock=bool(x.get("lock")), tp=tp13)
+                    o_ = dict(d0=str(today), d1=str(today), code=x["code"], name=x["name"], ref=x["c"], lim=None, sc=x["s"], mode="AR", lock=bool(x.get("lock")), tp=tp13, f=x.get("f"))
                     o_.update(st="unfilled", note="一字鎖死買不到") if locked else o_.update(st="filled", buy=tb["c"])
                     led["orders"].append(o_)
             if intra.get("picks_r"):
@@ -1707,7 +1735,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         if e["verdict"] != "買進候選":
             continue
         c = e["I"]["c"]
-        led["orders"].append(dict(d0=str(today), code=e["code"], name=e["name"], ref=c, lim=paper_limit(c), sc=e["score"], st="pending", mode="B"))
+        led["orders"].append(dict(d0=str(today), code=e["code"], name=e["name"], ref=c, lim=paper_limit(c), sc=e["score"], st="pending", mode="B", f=e.get("fk")))
     # S 做空試跑（2026-12-16 起）：空頭時「收跌停但當天不是一字鎖死」的股票，收盤空、隔天回補。
     # 回測成績見 backtest_summary.json 的 short_s（和這裡同一套規則與成本，網站說明自動帶入）。
     # 2026-12-16 寫的「空頭 1956 筆、勝率 72%、平均 +2.91%」是舊窗口（2025-12-18~2026-12-15，含現在的封存期）、
@@ -2178,7 +2206,7 @@ def mark_reduce(evals, M):
 def eval_to_dict(e):
     I = e["I"]
     ex_ = dict(ey=e["eys"]) if "eys" in e else {}     # 盈餘殖利率利差（只顯示）
-    return dict(ex_, code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2),
+    return dict(ex_, code=e["code"], name=e["name"], v=e["verdict"], s=e["score"], c=I["c"], p=round(I["pct"], 2), f=e.get("fk", []),
                 r=["+%d %s" % (p, t) for p, t in e["reasons"]], w=e["warns"], x=e["excl"],
                 b=e["buy"], st=e["stop"], tk=e["take"],
                 h20=max([b["h"] for b in BARS.get(e["code"], [])[-20:]] or [I["h"]]), ld=bool(I["limit_down"]), luo=bool(I["lu_opened"]),
@@ -2471,6 +2499,15 @@ def strategy_html(M):
             cell = lambda st: (lambda x: ("%d 筆 %.0f%% %+.2f%%" % (x["n"], x["win"], x["avg"])) if x and x.get("n") else "—")((mon.get(st) or {}).get(m))
             P.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (h(m), cell("多頭"), cell("震盪")))
         P.append("</table></details>")
+    fx = STRAT.get("factors") or {}
+    if fx:
+        off = [FACTORS[k][0] for k in (fx.get("disabled") or []) if k in FACTORS]
+        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測成績，明顯拖累的條件自動停用、恢復正常就自動恢復；新增條件要使用者同意）：%s。最近檢查 %s。</p>" % (
+            h("目前停用：" + "、".join(off)) if off else "目前沒有停用任何條件", h(str(fx.get("updated") or ""))))
+        fh = (fx.get("hist") or [])[-6:]
+        if fh:
+            P.append("<details><summary>條件停用／恢復紀錄</summary><ul>%s</ul></details>" % "".join(
+                "<li>%s %s「%s」：有它的平均比沒有的 %+.2f 個百分點（%s 筆）</li>" % (h(c.get("date", "")), h(c.get("act", "")), h(c.get("name", "")), c.get("diff", 0), h(str(c.get("n", "")))) for c in fh[::-1]))
     hist = STRAT.get("history") or []
     if hist:
         P.append("<details><summary>換機制紀錄</summary><ul>")
@@ -3452,8 +3489,8 @@ def run_intraday(outdir):
     with open(os.path.join(outdir, "intraday.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(outdir, "intraday.json"), "w", encoding="utf-8") as f:
-        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, state=M.get("state"), tp=policy_tp(M.get("state")), picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks],
-                       picks_r=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False)) for e in picks_r[:SAT_MAXN]]),
+        json.dump(dict(date=str(ldate), time=now, late=late, gen=GEN, state=M.get("state"), tp=policy_tp(M.get("state")), picks=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False), f=e.get("fk", [])) for e in picks],
+                       picks_r=[] if late else [dict(code=e["code"], name=e["name"], c=e["I"]["c"], s=e["score"], lock=e.get("lu_lock", False), f=e.get("fk", [])) for e in picks_r[:SAT_MAXN]]),
                   f, ensure_ascii=False)
     log("尾盤版已輸出")
 
@@ -3835,6 +3872,130 @@ def forward_add(fw, rec, key=("date", "state")):
     k = tuple(rec.get(x) for x in key)
     return [f for f in (fw or []) if tuple(f.get(x) for x in key) != k] + [rec]
 
+# ---- 條件自動糾錯（每週優化時跑；門檻刻意保守，寧可少砍也不要誤砍）
+FX_MIN_N = 40        # 有／沒有這個條件的樣本各至少幾筆才檢討；前後兩半各至少 FX_MIN_HALF 筆
+FX_MIN_HALF = 15
+FX_DIFF = 1.0        # 每筆平均報酬（扣成本後）差至少幾個百分點才算「明顯」
+FX_T = 3.0           # 差異的 t 值至少多少才停用（約 21 個條件同時檢查，用接近 Bonferroni 的嚴格門檻，避免碰巧）
+FX_T_BACK = 1.5      # 已停用的條件：t 值回到這個以下（或前後兩半方向不一致）就自動恢復
+FX_MAX_NEW = 2       # 每週最多新停用幾條
+FX_MAX_OFF = 5       # 最多同時停用幾條（超過代表規則整體有問題，要人看，不再自動砍）
+
+# 候選新變數（只研究、只提建議，使用者同意才加進計分）。都是 13:00 選股時已經知道的資料
+FX_IDEAS = {
+    "px_lt20": ("股價低於 20 元", lambda x: x["c"] < 20),
+    "px_gt300": ("股價高於 300 元", lambda x: x["c"] > 300),
+    "hot20": ("近 20 天已漲 50% 以上（過熱）", lambda x: x["ret20"] is not None and x["ret20"] >= 50),
+    "vol4": ("成交量 4 倍以上", lambda x: x["vr"] >= 4),
+    "gap5": ("開盤就跳空漲 5% 以上", lambda x: x["gap"] >= 5),
+    "bias25": ("離月線 25% 以上", lambda x: x["bias20"] is not None and x["bias20"] >= 25),
+    "lu20x6": ("近 20 天漲停 6 次以上", lambda x: x["lu20"] >= 6),
+}
+
+def fx_feat(I):
+    """候選新變數要用的原始數字（13:00 選股時已知）"""
+    return dict(c=round(I["c"], 2), ret20=None if I.get("ret20") is None else round(I["ret20"], 1), vr=round(I.get("vol_ratio") or 0, 2),
+                gap=round((I["o"] / I["prev"] - 1) * 100, 2) if I.get("prev") else 0.0, lu20=I.get("lu_20", 0),
+                bias20=round((I["c"] / I["ma20"] - 1) * 100, 1) if I.get("ma20") else None)
+
+def _welch_t(a, b):
+    na, nb = len(a), len(b)
+    if na < 2 or nb < 2:
+        return 0.0
+    ma_, mb_ = sum(a) / na, sum(b) / nb
+    va = sum((x - ma_) ** 2 for x in a) / (na - 1); vb = sum((x - mb_) ** 2 for x in b) / (nb - 1)
+    se = math.sqrt(va / na + vb / nb)
+    return (ma_ - mb_) / se if se > 0 else 0.0
+
+def _fx_rows(samples, pol):
+    """每筆樣本用它那種盤本週的停利算報酬；只看會出手的盤（多頭、震盪）"""
+    out = []
+    for x in samples:
+        P = pol.get(x["state"])
+        if not P or x["state"] not in ("多頭", "震盪") or "f" not in x:
+            continue
+        r = x["r"].get(P.get("tp", 0.04))
+        if r is not None:
+            out.append((x, r))
+    return out
+
+def _fx_cmp(rows, has):
+    """有／沒有某條件的比較：全期、前後兩半（依日期切一半）、只算確定買得到的"""
+    def part(rs):
+        w = [r for x, r in rs if has(x)]; o = [r for x, r in rs if not has(x)]
+        return dict(n=len(w), n0=len(o), win=round(sum(1 for r in w if r > 0) * 100 / len(w), 1) if w else 0.0,
+                    avg=round(sum(w) / len(w), 2) if w else 0.0, avg0=round(sum(o) / len(o), 2) if o else 0.0,
+                    diff=round((sum(w) / len(w) - sum(o) / len(o)), 2) if w and o else 0.0, t=round(_welch_t(w, o), 2))
+    ds = sorted(set(x["d"] for x, _ in rows))
+    mid = ds[len(ds) // 2] if ds else None
+    A = part(rows)
+    A["h1"] = part([t for t in rows if t[0]["d"] < mid]); A["h2"] = part([t for t in rows if t[0]["d"] >= mid])
+    A["sure"] = part([t for t in rows if t[0].get("sure")])
+    return A
+
+def factor_review(samples, pol, old_off, now):
+    """逐條檢討計分條件。加分條件：有它的平均報酬明顯比沒有的差 → 停用（不加分）；
+    扣分條件：有它的反而明顯比較好 → 停用（不扣分）。已停用的不再明顯就恢復。
+    回傳 dict(disabled, review, ideas, changes)。只用呼叫端給的樣本（必須是封存線以前的）。"""
+    rows = _fx_rows(samples, pol)
+    review = []
+    for k, (name, sign) in FACTORS.items():
+        if k in FX_NO_TOUCH:
+            continue
+        A = _fx_cmp(rows, lambda x, k=k: k in x["f"])
+        A.update(key=k, name=name, sign=sign)
+        enough = A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
+        # 「拖累」的方向：加分條件看 diff<0，扣分條件看 diff>0；統一成 bad＝對計分方向不利的程度
+        bad = -A["diff"] * sign; bt = -A["t"] * sign
+        both = (-A["h1"]["diff"] * sign) > 0 and (-A["h2"]["diff"] * sign) > 0
+        A["enough"] = enough
+        A["drag"] = bool(enough and bad >= FX_DIFF and bt >= FX_T and both)
+        A["still"] = bool(enough and bt >= FX_T_BACK and both)   # 已停用的：還算拖累嗎
+        review.append(A)
+    off = set(k for k in old_off if k in FACTORS and k not in FX_NO_TOUCH)
+    changes = []
+    for A in review:   # 恢復：已停用但不再明顯拖累（樣本不夠時維持現狀，不亂動）
+        if A["key"] in off and A["enough"] and not A["still"]:
+            off.discard(A["key"]); changes.append(dict(date=now, key=A["key"], name=A["name"], act="恢復", diff=A["diff"], t=A["t"], n=A["n"]))
+    new = sorted([A for A in review if A["drag"] and A["key"] not in off], key=lambda A: -abs(A["t"]))
+    room = max(0, min(FX_MAX_NEW, FX_MAX_OFF - len(off)))
+    for A in new[:room]:
+        off.add(A["key"]); changes.append(dict(date=now, key=A["key"], name=A["name"], act="停用", diff=A["diff"], t=A["t"], n=A["n"], win=A["win"]))
+    held = [A["key"] for A in new[room:]]
+    ideas = []
+    for k, (name, fn) in FX_IDEAS.items():
+        A = _fx_cmp(rows, lambda x, fn=fn: bool(x.get("x")) and fn(x["x"]))
+        A.update(key=k, name=name)
+        enough = A["n"] >= FX_MIN_N and A["n0"] >= FX_MIN_N and A["h1"]["n"] >= FX_MIN_HALF and A["h2"]["n"] >= FX_MIN_HALF
+        same = (A["h1"]["diff"] > 0) == (A["h2"]["diff"] > 0) and A["h1"]["diff"] != 0
+        A["suggest"] = ("加分" if A["diff"] > 0 else "扣分") if (enough and abs(A["diff"]) >= FX_DIFF and abs(A["t"]) >= FX_T and same) else None
+        ideas.append(A)
+    return dict(disabled=sorted(off), review=review, ideas=ideas, changes=changes, held=held, n=len(rows))
+
+def factor_log(F):
+    log("==== 條件自動糾錯（逐條比較有／沒有這個條件，%d 筆樣本，封存期以前）====" % F["n"])
+    log("  規則：有／沒有各 ≥%d 筆、平均差 ≥%.1f 個百分點、t ≥%.1f、前後兩半方向一致 → 停用；t 回到 %.1f 以下或方向不一致 → 恢復；每週最多新停 %d 條、同時最多 %d 條" % (
+        FX_MIN_N, FX_DIFF, FX_T, FX_T_BACK, FX_MAX_NEW, FX_MAX_OFF))
+    for A in sorted(F["review"], key=lambda A: A["t"] * A["sign"]):
+        tag = "停用中" if A["key"] in F["disabled"] else ("樣本不足" if not A["enough"] else "正常")
+        log("  FACTOR %s %s｜有 %d 筆 勝率 %.0f%% 平均 %+.2f%%｜沒有 %d 筆 平均 %+.2f%%｜差 %+.2f t=%+.1f｜前半 %+.2f 後半 %+.2f｜確定買得到 差 %+.2f（%d 筆）｜%s" % (
+            A["key"], A["name"], A["n"], A["win"], A["avg"], A["n0"], A["avg0"], A["diff"], A["t"], A["h1"]["diff"], A["h2"]["diff"], A["sure"]["diff"], A["sure"]["n"], tag))
+    for c in F["changes"]:
+        log("  FACTOR_CHANGE %s %s（%s）：有它的平均比沒有的差 %+.2f 個百分點、t=%+.1f、%d 筆" % (c["act"], c["name"], c["key"], c["diff"], c["t"], c["n"]))
+    if F["held"]:
+        log("  ⚠ 還有 %s 也達到停用標準，但每週新停用或同時停用的上限到了，先不動（要人看）" % "、".join(F["held"]))
+    for A in F["ideas"]:
+        log("  IDEA %s %s｜有 %d 筆 勝率 %.0f%% 平均 %+.2f%%｜沒有 平均 %+.2f%%｜差 %+.2f t=%+.1f｜前半 %+.2f 後半 %+.2f%s" % (
+            A["key"], A["name"], A["n"], A["win"], A["avg"], A["avg0"], A["diff"], A["t"], A["h1"]["diff"], A["h2"]["diff"],
+            "｜建議當%s條件（要使用者同意才加）" % A["suggest"] if A["suggest"] else ""))
+
+def _fx_slim(F, old):
+    keep = ("key", "name", "n", "n0", "win", "avg", "avg0", "diff", "t")
+    return dict(disabled=F["disabled"], updated=old.get("updated_f"),
+                review=[dict({k: A[k] for k in keep}, sign=A["sign"], h1=A["h1"]["diff"], h2=A["h2"]["diff"], sure=A["sure"]["diff"], enough=A["enough"]) for A in F["review"]],
+                ideas=[dict({k: A[k] for k in keep}, h1=A["h1"]["diff"], h2=A["h2"]["diff"], suggest=A["suggest"]) for A in F["ideas"]],
+                hist=((old.get("hist") or []) + F["changes"])[-40:], held=F["held"])
+
 def optimize_strategy(samples, test_days, write=False, short_rows=None):
     """每週自動優化：多頭、震盪各挑一組參數。挑選期＝驗證期以前的日子，用勝率排序（平均報酬當同分時的依據），
     排序用挑選期勝率的保守估計（wilson_lb），樣本少的會被扣分。
@@ -3932,10 +4093,31 @@ def optimize_strategy(samples, test_days, write=False, short_rows=None):
         log("做空試跑檢討：%d 筆、勝率 %s%%、平均 %s%% → %s" % (sr["n"], sr["win"], sr["avg"], sr["why"]))
     except Exception as ex:
         log("⚠ 做空試跑檢討失敗：%s" % str(ex)[:60])
+    # 條件自動糾錯：用現在實際在用的參數（停利）逐條檢討。挑參數暫停寫入時，這部分照樣寫（使用者 2026-12-31 要求自動糾錯）
+    fx_only = False
+    try:
+        pol = {st: dict(DEFAULT_POLICY, **((old.get("policy") or {}).get(st) or {})) for st in ("多頭", "震盪")}
+        of = old.get("factors") or {}
+        F = factor_review(samples, pol, of.get("disabled") or [], now)
+        factor_log(F)
+        out["factors"] = _fx_slim(F, of)
+        out["factors"]["updated"] = now
+    except Exception:
+        log("⚠ 條件自動糾錯失敗：%s" % traceback.format_exc()[-400:])
+        if old.get("factors"): out["factors"] = old["factors"]
     print("STRATJSON " + json.dumps(out, ensure_ascii=False), flush=True)
     if write and OPT_WRITE_PAUSED:
-        log("⚠ %s：這次只印出結果，不寫入 %s" % (OPT_WRITE_PAUSED, STRAT_PATH))
+        log("⚠ %s：挑參數的結果只印出、不寫入；條件自動糾錯照樣寫入 %s" % (OPT_WRITE_PAUSED, STRAT_PATH))
         write = False
+        fx_only = "factors" in out
+    if fx_only:
+        cur = load_strategy() or old
+        if cur.get("factors") != out["factors"]:
+            cur = dict(cur, factors=out["factors"])
+            os.makedirs(os.path.dirname(STRAT_PATH), exist_ok=True)
+            with open(STRAT_PATH, "w", encoding="utf-8") as f:
+                json.dump(cur, f, ensure_ascii=False, indent=1)
+            log("已寫入 %s（只更新條件自動糾錯）" % STRAT_PATH)
     if write:
         os.makedirs(os.path.dirname(STRAT_PATH), exist_ok=True)
         with open(STRAT_PATH, "w", encoding="utf-8") as f:
@@ -4624,7 +4806,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                     if sp_ is not None:
                         rets[tp_k] = (sp_ / bars[i]["c"] - 1 - trade_cost(pos_amount(state13))) * 100
                 if rets:
-                    px_samples.append(dict(d=d, state=state13, sc=e["score"], streak=Ip["lu_streak"], nh=bool(Ip["new_high_250"]),
+                    px_samples.append(dict(d=d, state=state13, sc=e["score"], streak=Ip["lu_streak"], nh=bool(Ip["new_high_250"]), f=e["fk"], x=fx_feat(Ip),
                                            ld1=bool(is_limit_down(bars[i]["c"], bars[i + 1])), r=rets, sure=bool(close_fill(bars[i - 1]["c"], bars[i], "cons")[0]),
                                            px=True, gone=c in gone))
             if c not in gone or e["verdict"] != "買進候選": continue
@@ -4664,7 +4846,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                         if sp_ is not None:
                             rets[tp_k] = (sp_ / c0 - 1 - trade_cost(pos_amount(state13))) * 100
                     if rets:
-                        hold_samples.append(dict(d=d, state=state13, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]),
+                        hold_samples.append(dict(d=d, state=state13, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]), f=e["fk"], x=fx_feat(I),
                                                  ld1=bool(is_limit_down(c0, nb)), r=rets, sure=bool(close_fill(pc, bars[i], "cons")[0])))
                 continue
             # sure＝確定買得到（收盤沒鎖漲停，以收盤價成交）；got＝假設鎖漲停也買得到（只排除一字漲停）
@@ -4698,7 +4880,7 @@ def run_backtest(days=60, workers=4, outdir=None):
                     if sp_ is not None:
                         rets[tp_k] = (sp_ / c0 - 1 - trade_cost(pos_amount(state13))) * 100
                 if rets:
-                    opt_samples.append(dict(d=d, state=state13, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]),
+                    opt_samples.append(dict(d=d, state=state13, sc=e["score"], streak=I["lu_streak"], nh=bool(I["new_high_250"]), f=e["fk"], x=fx_feat(I),
                                             ld1=bool(is_limit_down(c0, nb)), r=rets, sure=bool(sure)))
             # 各大盤狀態下「不看大盤濾網時會是買進候選」的 A 成績（給網頁「現在適合」用）
             mf = [w_ for w_ in e["warns"] if w_.startswith("濾網：")]

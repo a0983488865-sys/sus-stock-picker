@@ -477,10 +477,12 @@ def merge_today(bars, s):
             b["c"] = s["c"]; b["h"] = s["h"] or b["h"]; b["l"] = s["l"] or b["l"]; b["o"] = s["o"] or b["o"]
             if s["v"]: b["v"] = s["v"]
             if s.get("prev"): b["ref"] = s["prev"]
+            if s.get("live") and s.get("prev"): b["base"] = s["prev"]
             if s.get("w"): b["w"] = s["w"]
         return bars
     bars.append(dict(d=s["date"], o=s["o"] or s["c"], h=s["h"] or s["c"], l=s["l"] or s["c"], c=s["c"], v=s["v"] or 0))
     if s.get("prev"): bars[-1]["ref"] = s["prev"]
+    if s.get("live") and s.get("prev"): bars[-1]["base"] = s["prev"]   # 交易所即時行情的當天開盤基準價（除權息結算只信這個）
     if s.get("w"): bars[-1]["w"] = s["w"]
     return bars
 
@@ -1130,7 +1132,7 @@ def load_bt():
     except Exception:
         return {}
 
-BT_CAVEAT = "回測已含期間下市的股票；主要勝率假設收盤鎖漲停也買得到，實際會比較差"
+BT_CAVEAT = "回測股票池含期間下市的股票（多數只有日K，另外統計）；主要勝率假設收盤鎖漲停也買得到，實際會比較差"
 
 def s_bt_text(bt):
     """S 做空試跑的回測成績（backtest_summary.json 的 short_s，和模擬單同一套規則與成本），沒有資料就不寫數字"""
@@ -1245,12 +1247,12 @@ def render(title, M, evals, extra_note="", mode="daily"):
         P.append("</div>")
     if extra_note:
         P.append("<div class='card'>%s</div>" % extra_note)
-    rd = sorted([e for e in evals if e.get("reduce")], key=lambda e: -e["score"])
+    rd = sorted([e for e in evals if e.get("reduce")], key=lambda e: (bool(e.get("lu_lock")), -e["score"]))   # 和通知同順序：沒鎖死的先
     if rd:
         P.append("<h2>震盪減量名單（%d 檔）</h2><div class='card'><p>今天大盤震盪，模型不列買進候選；下面這些是<b>只被大盤濾網擋下</b>的最強漲停股（其他條件都符合買進候選）。"
-                 "回測：震盪時這類股票尾盤買勝率約 69%%、平均每筆 +2.3%%，但隔天跌停機率約 6%%（多頭的 2~3 倍），所以只用一半金額：每檔約 %s 元、最多 %d 檔。"
+                 "%s隔天跌停機率比多頭高，所以只用一半金額：每檔約 %s 元、最多 %d 檔。"
                  "模擬單會另外記成「A 震盪減量」組。點股票名稱可看評分明細（卡片在觀察名單裡）。</p><p>%s</p></div>" % (
-            len(rd), format(SAT_POS["震盪"], ","), SAT_MAXN, "、".join("<a href='#c%s'><b>%s %s</b></a>（%d 分%s）" % (h(e["code"]), h(e["code"]), h(e["name"]), e["score"], "，漲停鎖死可能買不到" if e.get("lu_lock") else "") for e in rd[:10])))
+            len(rd), h(notify_basis("震盪")), format(SAT_POS["震盪"], ","), SAT_MAXN, "、".join("<a href='#c%s'><b>%s %s</b></a>（%d 分%s）" % (h(e["code"]), h(e["code"]), h(e["name"]), e["score"], "，漲停鎖死可能買不到" if e.get("lu_lock") else "") for e in rd[:10])))
     groups = [("買進候選", "買進候選（符合書中強勢條件）"), ("觀察", "觀察名單（有條件但還差一點）"), ("避開", "避開（符合書中不買條件）"), ("不符合", "不符合")]
     for key, label in groups:
         g = [e for e in evals if e["verdict"] == key]
@@ -1461,11 +1463,17 @@ def sell_next(b, entry, tp):
         return tpx, "盤中 +%d%% 賣" % round(tp * 100)
     return b["c"], "收盤賣"
 
-def exright_basis(entry, b, direct=True):
-    """尾盤買、隔天賣的單遇到隔天除權息或減資：b["ref"]＝交易所當天的開盤基準價。基準價和買進價（＝前一天收盤）不同時，
-    差額是配息、配股或減資換股，不是真的漲跌 → 報酬改用基準價當成本算（領到的息等於已經加回）。沒有除權息就原樣回傳"""
-    ref = b.get("ref")
-    return ref if direct and ref and abs(ref / entry - 1) > 0.001 else entry
+def exright_basis(entry, b, prev_close=None, direct=True):
+    """尾盤買、隔天賣的單遇到隔天除權息或減資：b["base"]＝交易所即時行情給的當天開盤基準價。基準價和買進價（＝前一天收盤）不同時，
+    差額是配息、配股或減資換股，不是真的漲跌 → 報酬改用基準價當成本算（領到的息等於已經加回）。沒有除權息就原樣回傳。
+    隔天才補結算時沒有即時基準價 → 看日K：Yahoo 會把減資、配股回溯調整到買進那天的收盤，和買進價差超過 1% 就用調整後的收盤
+    （單純現金股利日K 不會調整，這種補結算會少算配息，偏保守）"""
+    if not direct:
+        return entry
+    ref = b.get("base")
+    if ref:
+        return ref if abs(ref / entry - 1) > 0.001 else entry
+    return prev_close if prev_close and abs(prev_close / entry - 1) > 0.01 else entry
 
 def paper_limit(close):
     return round_up_tick(close * (1 - PAPER_BUY_DISC)) if PAPER_BUY_DISC > 0 else None  # None=開盤市價
@@ -1574,6 +1582,8 @@ def update_paper(evals, sdate, state=None, turn_on=False):
         rc_.append(dict(id="disp_weak", date=str(sdate), text="處置股跌不停或距一年高點超過 30% 時，不再算「強勢處置股」+15（只是處置中）"))
     if not OLD_RULES and not any(r.get("id") == "market_v2" for r in rc_):
         rc_.append(dict(id="market_v2", date=str(sdate), text="大盤狀態不再扣分（空頭 −10、震盪 −3 拿掉），只用濾網擋買進候選，避免罰兩次"))
+    if not any(r.get("id") == "ar_order" for r in rc_):
+        rc_.append(dict(id="ar_order", date=str(sdate), text="A 震盪減量改成和手機通知同一個順序：沒鎖死的先、再看分數，一股就超過每檔金額的跳過；隔天除權息或減資的單，報酬改用當天基準價當成本"))
     # 同一天重跑：移除今天建立的委託（尾盤 A/AR 只有在今天的盤中版還在、能重新記錄時才移除，
     # 否則隔天中午延遲重跑前一天清單時會把昨天記的尾盤單弄丟——12/15 發生過）
     try:
@@ -1694,7 +1704,7 @@ def update_paper(evals, sdate, state=None, turn_on=False):
             tpr = o.get("tp", PAPER_TP)
             o["sell"], o["how"] = (b2["o"], "一字跌停賣不掉，順延開盤賣") if stuck else sell_next(b2, o["buy"], tpr)
             o["d2"] = str(b2["d"]); o["st"] = "closed"
-            basis = exright_basis(o["buy"], b2, o.get("mode") in QUEUE_MODES and not stuck)   # B 是開盤買，買進價不等於前一天收盤，不適用
+            basis = exright_basis(o["buy"], b2, b1["c"], o.get("mode") in QUEUE_MODES and not stuck)   # B 是開盤買，買進價不等於前一天收盤，不適用
             if basis != o["buy"]:
                 o["basis"] = basis; o["how"] += "；除權息，成本改用基準價 %s 算" % fmt(basis)
                 log("模擬單：%s %s 除權息或減資，買價 %s 改用當天基準價 %s 算報酬" % (o["code"], o["name"], fmt(o["buy"]), fmt(basis)))
@@ -2924,6 +2934,12 @@ def run_site(outdir, workers=4):
     if not snap:
         raise SystemExit("抓不到當日行情")
     disp = f_disp.result()
+    try:
+        pub = str(http_json(PAGES_URL + "data.json", tries=2).get("date") or "")
+    except Exception:
+        pub = ""
+    if sdate and pub > str(sdate):
+        raise SystemExit("⚠ 這次抓到的行情是 %s，網站上已經是 %s：不用舊資料蓋掉新的，保留網站上的版本" % (sdate, pub))
     cov = coverage(snap, snap, sdate)
     if cov["fatal"]:
         raise SystemExit("⚠ %s，這次不更新（網站保留上一版）" % cov["fatal"])
@@ -3282,14 +3298,15 @@ def _mis_rows(j, base, live):
             code = r.get("c"); y = num(r.get("y")); z = num(r.get("z"))
             asks = [num(x) for x in str(r.get("a") or "").split("_") if num(x)]
             bids = [num(x) for x in str(r.get("b") or "").split("_") if num(x)]
-            if z is None:  # 這一刻沒有成交價：用最佳買價；跌停鎖死時沒有人掛買（b 是空的）→ 用最佳賣價，不然跌停股會整檔消失
-                z = bids[0] if bids else (asks[0] if asks else None)
+            if z is None:  # 這一刻沒有成交價：用最佳買價；跌停鎖死時沒有人掛買（b 是空的）→ 賣價就是跌停價時用它，不然跌停股會整檔消失
+                w0 = num(r.get("w"))
+                z = bids[0] if bids else (asks[0] if asks and w0 and asks[0] <= w0 + 1e-6 else None)
             if not code or not y or not z:
                 continue
             d = roc_to_date(r.get("d"))
             live[code] = dict(code=code, name=r.get("n", code), mkt=base[code]["mkt"], o=num(r.get("o")) or z, h=num(r.get("h")) or z,
                               l=num(r.get("l")) or z, c=z, chg=z - y, v=(num(r.get("v")) or 0) * 1000, val=z * (num(r.get("v")) or 0) * 1000,
-                              date=d, prev=y, pct=(z / y - 1) * 100)
+                              date=d, prev=y, live=True, pct=(z / y - 1) * 100)
             # 交易所公布的漲跌停價、最佳五檔（a=委賣價 f=委賣量 b=委買價 g=委買量，用 _ 分隔）
             u_, w_ = num(r.get("u")), num(r.get("w"))
             live[code].update(u=u_, w=w_, ask1=asks[0] if asks else None, bid1=bids[0] if bids else None,
@@ -3363,18 +3380,18 @@ def fetch_today():
     DAY_COV.clear()
     if cov["warn"] or cov["fatal"]:
         log("⚠ 收盤行情：%s" % (cov["fatal"] or cov["warn"]))
+    if cov["fatal"] and ldate and (not bdate or ldate > bdate):
+        raise SystemExit("⚠ %s 的收盤行情不完整（%s），開放資料也還沒更新：這次不更新，網站保留上一版" % (ldate, cov["fatal"]))
     if live and ldate and not cov["fatal"] and (not bdate or ldate >= bdate):
         log("使用 %s 的即時行情收盤資料（開放資料日期 %s）" % (ldate, bdate))
         for c, s in live.items():
             b = base.get(c)
             if b and ldate == bdate:
                 s["val"] = b["val"] or s["val"]
-        if cov["warn"] and ldate != bdate:
-            DAY_COV["warn"] = cov["warn"]
-        if ldate == bdate:   # 開放資料已是同一天：即時行情漏抓的用它補齊
-            for c, b in base.items():
-                if c not in live and b.get("date") == ldate and is_stock(c):
-                    live[c] = b
+        for c, b in base.items():   # 開放資料已是同一天的（上市、上櫃更新時間不同，逐檔看）：即時行情漏抓的用它補齊
+            if c not in live and b.get("date") == ldate and is_stock(c):
+                live[c] = b
+        DAY_COV["warn"] = coverage(base, live, ldate)["warn"]
         return live, ldate
     return base, bdate
 
@@ -3443,12 +3460,12 @@ def notify_lines(M, picks, picks_r, ldate, now, late, gate=(False, "")):
         log("NOTIFY " + l)
 
 def notify_basis(st):
-    """通知裡的回測依據：用最新的 backtest_summary.json（每週六更新），不用 strategy.json 裡 12/16 修正前的舊數字。先講買得到的"""
+    """通知裡的回測依據：用最新的 backtest_summary.json（每週六更新；只含封存線以前的日子，所以寫明期間），不用 strategy.json 裡 12/16 修正前的舊數字。先講買得到的"""
     bt = load_bt(); g = (bt.get("regime") or {}).get(st) or {}
     if not g.get("n"):
         return "回測數字暫時讀不到。"
     a = ("確定買得到的 %d 筆、勝率 %.0f%%、平均每筆 %+.2f%%（已扣成本）" % (g["ns"], g["ws"], g["rs"])) if g.get("ns") else "確定買得到的 0 筆"
-    return "回測（%s 更新，大盤%s）%s；假設鎖漲停也買得到才有勝率 %.0f%%、平均 %+.2f%%。" % (str(bt.get("made") or "")[5:].replace("-", "/"), st, a, g["w"], g["r"])
+    return "回測（%s 期間，大盤%s）%s；假設鎖漲停也買得到才有勝率 %.0f%%、平均 %+.2f%%。" % ("~".join(str(x)[:7].replace("-", "/") for x in bt.get("period") or ["?"]), st, a, g["w"], g["r"])
 
 def run_intraday(outdir):
     log("== 盤中尾盤版 ==")

@@ -908,14 +908,38 @@ check("交易所跌停價有帶進當天日K", _mb[-1].get("w") == 195)
 # 尾盤買的單隔天除息：100 買、隔天基準價 95、收 96 → 是賺約 1%（扣成本前），不是賠 4%
 m.STRAT = {}
 _ex = dict(d0="2026-12-15", d1="2026-12-15", code="1111", name="除息股", ref=100.0, lim=None, sc=60, st="filled", buy=100.0, mode="A", tp=0.04, qlu=False)
-m.BARS.clear(); _b2 = bar(D(2026, 12, 16), 95, 97, 94, 96); _b2["ref"] = 95.0
+m.BARS.clear(); _b2 = bar(D(2026, 12, 16), 95, 97, 94, 96); _b2["base"] = 95.0
 m.BARS["1111"] = [bar(D(2026, 12, 14), 99, 100, 98, 99), bar(D(2026, 12, 15), 99, 101, 98, 100), _b2]
 fake_net(new_ledger([_ex]), dict(date="2026-12-16", picks=[], picks_r=[]))
 _o = m.update_paper([], D(2026, 12, 16))["orders"][0]
 check("除息日結算：報酬用基準價當成本", _o["st"] == "closed" and _o["sell"] == 96 and abs(_o["ret"] - round((96 / 95 - 1 - m.trade_cost(12000)) * 100, 2)) < 1e-9)
-_b2["ref"] = 100.0
+_b2["base"] = 100.0
 _o = m.update_paper([], D(2026, 12, 16))["orders"][0]
 check("沒有除權息：報酬照買進價算", "basis" not in _o and abs(_o["ret"] - round((96 / 100 - 1 - m.trade_cost(12000)) * 100, 2)) < 1e-9)
+check("開放資料的昨收（除息日漲跌欄可能是 0）不拿來當基準價", m.exright_basis(100, dict(ref=92), 100) == 100)
+check("隔天才補結算的減資：用日K 回溯調整後的前收 20 當成本，不會變成 +90%", m.exright_basis(10, dict(c=19), 20) == 20)
+check("B 組（開盤買）不套用", m.exright_basis(100, dict(base=95), 95, False) == 100)
+_z = {}
+m._mis_rows(dict(msgArray=[dict(c="2317", n="零成交", y="100", z="-", b="-", a="110.0000_", u="110", w="90", d="20261231", v="0")]), _base, _z)
+check("零成交、只有人掛漲停賣的不會算成漲停", "2317" not in _z)
+# 收盤行情不完整時：不准退回昨天的清單蓋掉網站
+_ofs, _ofl, _otw = m.fetch_snapshot, m.fetch_live, m.tw_now
+m.tw_now = lambda: datetime.datetime(2026, 12, 31, 19, 5)
+def _ft(base, bd, live, ld):
+    m.fetch_snapshot = lambda: (base, bd); m.fetch_live = lambda b: (copy.deepcopy(live), ld)
+    try: return m.fetch_today()
+    except SystemExit: return "EXIT"
+_y, _t2 = _mk(1080, 880, D(2026, 12, 30)), _mk(1080, 880)
+for _q in (_y, _t2):
+    for _v in _q.values(): _v["val"] = 1
+check("今天即時行情只有一半、開放資料還是昨天 → 停止更新", _ft(_y, D(2026, 12, 30), dict(list(_t2.items())[900:]), D(2026, 12, 31)) == "EXIT")
+check("今天即時行情只有一半、開放資料已是今天 → 用開放資料", _ft(_t2, D(2026, 12, 31), dict(list(_t2.items())[900:]), D(2026, 12, 31))[1] == D(2026, 12, 31))
+_mix = dict(_y); _mix.update({k: v for k, v in _t2.items() if v["mkt"] == "TW"})
+_g = _ft(_mix, D(2026, 12, 30), dict(list(_t2.items())[300:]), D(2026, 12, 31))
+check("上市開放資料已是今天、上櫃還沒：缺的上市股補齊", len(_g[0]) == 1960 and not m.DAY_COV.get("warn"))
+_g = _ft(_y, D(2026, 12, 30), dict(list(_t2.items())[300:]), D(2026, 12, 31))
+check("缺 300 檔補不齊 → 網頁要有警告", len(_g[0]) == 1660 and "300" in (m.DAY_COV.get("warn") or ""))
+m.DAY_COV.clear(); m.fetch_snapshot, m.fetch_live, m.tw_now = _ofs, _ofl, _otw
 m.BARS.clear(); m.BARS.update(_ob); m._yahoo = _oy; m.http_json = _om
 
 # 通知：門檻沒過要講清楚是試單；過了才說可以買；一股超過每檔金額的跳過；沒鎖死的排前面

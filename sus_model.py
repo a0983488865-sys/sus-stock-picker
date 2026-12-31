@@ -770,6 +770,21 @@ FACTORS = {
     "disp_out1": ("明天出關（處置最後一天）", 1), "disp_out2": ("後天出關", 1),
     "near_high": ("距前高只差一點（扣分）", -1), "under_lvl": ("接近整數關卡（扣分）", -1), "lu_open": ("連續漲停後打開（扣分）", -1),
 }
+FX_HIGH = (("ath", 30, "破歷史新高（上檔沒有套牢壓力，天燈理論）", "new_ath"), ("h250", 22, "破一年新高", "new_high_250"),
+           ("h120", 15, "破半年波段新高", "new_high_120"), ("h60", 8, "破三個月波段新高", "new_high_60"))
+FX_PTS = dict(lu=20, lu2=15, touch=5, big6=6, nonstop=12, lu20=5, vol2=8, lvl=8, ma2060=4, backma60=6, disp=15, disp2=5, disp_out1=10, disp_out2=6,
+              near_high=-8, under_lvl=-6, lu_open=-10)   # 和 evaluate 的加扣分一致（tests 會核對）
+FX_NA = ("touch", "big6", "lu_open")   # 只有沒收漲停的股票才會有 → 買進候選一定沒有它們，只影響觀察名單，沒有買賣成績可檢討
+
+def fx_points(f, off):
+    """觸發條件 f、停用名單 off 時，可停用條件的分數合計（用來試算停用後的分數；左邊有山不在內）"""
+    pts = sum(FX_PTS[k] for k in f if k in FX_PTS and k not in off)
+    ks = [h_[0] for h_ in FX_HIGH]
+    top = next((i for i, k in enumerate(ks) if k in f), None)
+    if top is not None:
+        pts += next((FX_HIGH[i][1] for i in range(top, len(ks)) if ks[i] not in off), 0)
+    return pts
+
 FX_NO_TOUCH = ("lu",)   # 「收漲停」是買進候選的必要條件（濾網也要求），樣本全都有它，沒有對照組，不檢討
 
 def _disabled_factors(st=None):
@@ -925,14 +940,16 @@ def evaluate(code, name, I, disp, M, today):
 
     c = I["c"]
     # ---- 加分：三大主軸 漲停 / 破新高 / 漲不停
-    if I["new_ath"]:
-        add(30, "破歷史新高（上檔沒有套牢壓力，天燈理論）", "ath")
-    elif I["new_high_250"]:
-        add(22, "破一年新高", "h250")
-    elif I["new_high_120"]:
-        add(15, "破半年波段新高", "h120")
-    elif I["new_high_60"]:
-        add(8, "破三個月波段新高", "h60")
+    # 破新高分四級，只算最高的一級。某一級被自動停用時往下退到下一個沒停用的級別（破歷史新高一定也破一年新高），
+    # 否則停用「歷史新高」會讓它反而輸給只破一年新高的。代號仍記原本那一級，給每週檢討用
+    top = next((i for i, (k_, _, _, flag) in enumerate(FX_HIGH) if I[flag]), None)
+    if top is not None:
+        use = next((i for i in range(top, len(FX_HIGH)) if FX_HIGH[i][0] not in DISABLED_F), None)
+        F.append(FX_HIGH[top][0])
+        if use != top:
+            W.append("（已自動停用，%s）%s" % ("改用下一級計分" if use is not None else "不加分", FX_HIGH[top][2]))
+        if use is not None:
+            sc += FX_HIGH[use][1]; R.append((FX_HIGH[use][1], FX_HIGH[use][2]))
     if I["limit_up"]:
         add(20, "今天收漲停", "lu")
         if I["lu_streak"] >= 2:
@@ -2502,12 +2519,12 @@ def strategy_html(M):
     fx = STRAT.get("factors") or {}
     if fx:
         off = [FACTORS[k][0] for k in (fx.get("disabled") or []) if k in FACTORS]
-        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測和模擬單實戰成績，明顯拖累的條件自動停用、恢復正常就自動恢復；新增條件要使用者同意）：%s。最近檢查 %s。</p>" % (
+        P.append("<p class='small'><b>條件自動糾錯</b>（每週六逐條比較回測和模擬單實戰成績，明顯拖累的條件自動停用、恢復正常就自動恢復；新增條件要使用者同意；停用＝不再加分，不是禁止買。成績假設收盤鎖漲停也買得到）：%s。最近檢查 %s。</p>" % (
             h("目前停用：" + "、".join(off)) if off else "目前沒有停用任何條件", h(str(fx.get("updated") or ""))))
         fh = (fx.get("hist") or [])[-6:]
         if fh:
             P.append("<details><summary>條件停用／恢復紀錄</summary><ul>%s</ul></details>" % "".join(
-                "<li>%s %s「%s」：有它的平均比沒有的 %+.2f 個百分點（%s 筆）</li>" % (h(c.get("date", "")), h(c.get("act", "")), h(c.get("name", "")), c.get("diff", 0), h(str(c.get("n", "")))) for c in fh[::-1]))
+                "<li>%s %s「%s」（依%s）：有它的平均比沒有的 %+.2f 個百分點（%s 筆）</li>" % (h(c.get("date", "")), h(c.get("act", "")), h(c.get("name", "")), h(c.get("src", "回測")), c.get("diff", 0), h(str(c.get("n", "")))) for c in fh[::-1]))
     hist = STRAT.get("history") or []
     if hist:
         P.append("<details><summary>換機制紀錄</summary><ul>")
@@ -3580,6 +3597,7 @@ def disposal_history(d0, d1):
                 if not code or not per: continue
                 ds = all_dates_in(per)
                 recs.append((code, ds[0], ds[-1])); n += 1
+            if n == 0: DISP_HIST_BAD.append(mk)   # 空表或格式改變也算缺
             log("處置股歷史 %s：%d 筆" % (mk, n))
         except Exception as e:
             DISP_HIST_BAD.append(mk)
@@ -3947,19 +3965,14 @@ FX_LIVE_N = 30        # 實戰：有這個條件的模擬單至少幾筆才檢�
 FX_LIVE_N0 = 15       # 實戰：沒有這個條件的至少幾筆（要有對照）
 FX_LIVE_DAYS = 10     # 實戰：至少分散在幾個交易日（避免一兩天的行情就決定）
 FX_LIVE_WIN = 15.0    # 實戰：勝率比「沒有這個條件的」差幾個百分點以上算明顯
-FX_LIVE_T = 3.5       # 實戰：t 值至少多少。模擬（180 筆、同天同漲跌）：2.0 每次檢討誤砍 24%、3.0 誤砍 2%、3.5 誤砍 0.5%，三者都抓得到勝率只有兩成的條件
+FX_LIVE_T = 3.5       # 實戰：t 值至少多少。模擬（180 筆、同天同漲跌）：2.0 每次檢討誤砍 24%、3.0 誤砍 2%、3.5 誤砍 0.5%，三者都抓得到勝率只有兩成的條件；每週重複檢查，一年內誤停任何一條約 4%
 FX_LIVE_BACK = 1.0    # 實戰停用的：t 值回到這個以下就恢復
 
 def live_rows(led):
-    """模擬單做多組（A、AR、B）已結算、有記條件代號的單。同一檔同一天只算一次（A／AR 優先於 B）。"""
-    best = {}
-    for o in (led or {}).get("orders", []):
-        if o.get("mode") not in ("A", "AR", "B") or o.get("st") != "closed" or o.get("ret") is None or not isinstance(o.get("f"), list):
-            continue
-        k = (o["code"], o["d0"])
-        if k not in best or best[k].get("mode") == "B":
-            best[k] = o
-    return [(dict(d=o["d0"], f=o["f"]), o["ret"]) for o in best.values()]
+    """模擬單尾盤組（A、AR）已結算、有記條件代號的單。不混 B 組：B 隔天開盤才買、本來就比較差，條件出現的比例也不同，
+    混在一起會把「B 比較多」誤當成條件不好。使用者記錄實際沒買到的（real is False）不算，和緊急煞車一致。"""
+    return [(dict(d=o["d0"], f=o["f"]), o["ret"]) for o in (led or {}).get("orders", [])
+            if o.get("mode") in ("A", "AR") and o.get("st") == "closed" and o.get("ret") is not None and isinstance(o.get("f"), list) and o.get("real") is not False]
 
 def live_review(rows):
     """逐條看實戰（模擬單）成績：drag＝明顯拖累、still＝已停用的還算拖累、enough＝樣本夠"""
@@ -3980,6 +3993,18 @@ def live_review(rows):
         out[k] = dict(n=len(w), n0=len(o), days=days, win=round(win, 1), win0=round(win0, 1), avg=round(avg, 2), avg0=round(avg0, 2),
                       diff=round(avg - avg0, 2), t=round(t, 2), enough=enough, drag=bool(enough and worse and bad >= FX_LIVE_T), still=bool(bad >= FX_LIVE_BACK))
     return out
+
+FX_MAX_DROP = 30.0   # 停用後（和完全不停用相比）買進候選最多可以少幾 %，超過就不自動停，改成提醒
+
+def fx_try(samples, pol, off):
+    """試算：停用名單是 off 時，達到本週門檻的樣本筆數和平均報酬（樣本的 sc 是用現在的 DISABLED_F 算的）"""
+    rs = []
+    for x, r in _fx_rows(samples, pol):
+        P = pol[x["state"]]
+        sc = x["sc"] - fx_points(x["f"], DISABLED_F) + fx_points(x["f"], off)
+        if P.get("on", True) and sc >= P["min_score"] and x["streak"] <= P["max_streak"] and (x["nh"] or not P["need_high"]):
+            rs.append(r)
+    return dict(n=len(rs), avg=round(sum(rs) / len(rs), 2) if rs else 0.0)
 
 def factor_review(samples, pol, old_off, now, live=None, old_src=None, skip=()):
     """逐條檢討計分條件。加分條件：有它的平均報酬明顯比沒有的差 → 停用（不加分）；
@@ -4020,9 +4045,21 @@ def factor_review(samples, pol, old_off, now, live=None, old_src=None, skip=()):
             new.append((1, abs(A["t"]), k, "回測", A))
     new.sort(key=lambda z: (-z[0], -z[1]))
     room = max(0, min(FX_MAX_NEW, FX_MAX_OFF - len(off)))
-    for _, _, k, frm, S_ in new[:room]:
-        off.add(k); src[k] = frm; chg("停用", k, frm, S_)
-    held = [z[2] for z in new[room:]]
+    held = []; base = fx_try(samples, pol, set()); cur_ = fx_try(samples, pol, off)
+    for _, _, k, frm, S_ in new:
+        aft = fx_try(samples, pol, off | {k})
+        drop = (1 - aft["n"] / base["n"]) * 100 if base["n"] else 0.0
+        if room <= 0:
+            why = "每週新停用或同時停用的上限到了"
+        elif drop > FX_MAX_DROP:
+            why = "停用後買進候選會少 %.0f%%" % drop
+        elif frm == "回測" and aft["avg"] < cur_["avg"]:
+            why = "停用後候選平均報酬沒有變好（%+.2f%% → %+.2f%%）" % (cur_["avg"], aft["avg"])
+        else:
+            off.add(k); src[k] = frm; room -= 1; chg("停用", k, frm, S_)
+            changes[-1].update(before=cur_, after=aft); cur_ = aft
+            continue
+        held.append(dict(key=k, name=FACTORS[k][0], src=frm, why=why))
     ideas = []
     for k, (name, fn) in FX_IDEAS.items():
         A = _fx_cmp(rows, lambda x, fn=fn: bool(x.get("x")) and fn(x["x"]))
@@ -4038,7 +4075,7 @@ def factor_log(F):
     log("  規則：有／沒有各 ≥%d 筆、平均差 ≥%.1f 個百分點、t ≥%.1f、前後兩半方向一致 → 停用；t 回到 %.1f 以下或方向不一致 → 恢復；每週最多新停 %d 條、同時最多 %d 條" % (
         FX_MIN_N, FX_DIFF, FX_T, FX_T_BACK, FX_MAX_NEW, FX_MAX_OFF))
     for A in sorted(F["review"], key=lambda A: A["t"] * A["sign"]):
-        tag = "停用中" if A["key"] in F["disabled"] else ("樣本不足" if not A["enough"] else "正常")
+        tag = "停用中" if A["key"] in F["disabled"] else "只影響觀察名單，無法檢討" if A["key"] in FX_NA else ("樣本不足" if not A["enough"] else "正常")
         log("  FACTOR %s %s｜有 %d 筆 勝率 %.0f%% 平均 %+.2f%%｜沒有 %d 筆 平均 %+.2f%%｜差 %+.2f t=%+.1f｜前半 %+.2f 後半 %+.2f｜確定買得到 差 %+.2f（%d 筆）｜%s" % (
             A["key"], A["name"], A["n"], A["win"], A["avg"], A["n0"], A["avg0"], A["diff"], A["t"], A["h1"]["diff"], A["h2"]["diff"], A["sure"]["diff"], A["sure"]["n"], tag))
     log("  實戰（模擬單有記條件的已結算單 %d 筆，2026-12-31 起才開始記）：有 ≥%d 筆、分散 ≥%d 天，勝率差 ≥%.0f 個百分點或平均虧錢，而且 t ≥%.1f → 停用" % (
@@ -4050,8 +4087,10 @@ def factor_log(F):
                 A["key"], A["name"], L["n"], L["days"], L["win"], L["avg"], L["n0"], L["win0"], L["avg0"], L["t"], "拖累" if L["drag"] else ("正常" if L["enough"] else "樣本不足")))
     for c in F["changes"]:
         log("  FACTOR_CHANGE %s %s（%s，依%s）：有它的和沒有的平均差 %+.2f 個百分點、t=%+.1f、%d 筆" % (c["act"], c["name"], c["key"], c["src"], c["diff"], c["t"], c["n"]))
-    if F["held"]:
-        log("  ⚠ 還有 %s 也達到停用標準，但每週新停用或同時停用的上限到了，先不動（要人看）" % "、".join(F["held"]))
+        if c.get("after"):
+            log("    試算買進候選：%d 筆 平均 %+.2f%% → %d 筆 平均 %+.2f%%" % (c["before"]["n"], c["before"]["avg"], c["after"]["n"], c["after"]["avg"]))
+    for x in F["held"]:
+        log("  ⚠ FACTOR_HELD %s（%s）也達到停用標準，但%s，先不動（要人看）" % (x["name"], x["src"], x["why"]))
     for A in F["ideas"]:
         log("  IDEA %s %s｜有 %d 筆 勝率 %.0f%% 平均 %+.2f%%｜沒有 平均 %+.2f%%｜差 %+.2f t=%+.1f｜前半 %+.2f 後半 %+.2f%s" % (
             A["key"], A["name"], A["n"], A["win"], A["avg"], A["avg0"], A["diff"], A["t"], A["h1"]["diff"], A["h2"]["diff"],
@@ -4615,6 +4654,9 @@ def run_backtest(days=60, workers=4, outdir=None):
     WF = os.environ.get("SUS_WF") == "1"        # 滾動驗證模式：拉長資料、日K近似的樣本另外收集
     RNG = os.environ.get("SUS_RANGE") or "2y"     # 日K回溯範圍（60 分 K Yahoo 只給約 730 天，不受這個影響）
     UNSEAL = unsealed()
+    if (WF or UNSEAL) and DISABLED_F:   # 驗收、滾動驗證不套用停用名單：名單是看過後面的成績才決定的
+        log("驗收／滾動驗證：不套用條件停用名單（%s）" % "、".join(sorted(DISABLED_F)))
+        DISABLED_F.clear()
     log("== 回測封存期（%s）以前最近 %d 個交易日%s ==" % (HOLDOUT_FROM, days, "；驗收模式：封存期另外單獨列出" if UNSEAL else ""))
     snap, sdate = fetch_snapshot()
     # 股票池：現在掛牌的普通股全部納入（不再用「今天的成交量」篩，避免只留下今天還活躍的）；每天夠不夠活潑由當天成交量判斷

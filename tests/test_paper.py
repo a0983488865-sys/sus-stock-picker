@@ -5,6 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("m", os.path.join(HERE, "..", "sus_model.py"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 m.log = lambda *a, **k: None
+m.DISABLED_F = set()   # 測試不受 data/strategy.json 目前停用哪些條件影響
 D = datetime.date
 FAIL = []
 
@@ -931,11 +932,15 @@ check("實戰成績恢復後自動恢復", F2_["disabled"] == [])
 F2_ = m.factor_review(_ok, _pol, [], "2027-02-01", live=m.live_rows(_lv("vol2", days=5, per=16)))
 check("實戰集中在 5 天、天數不夠時不停用", F2_["disabled"] == [])
 _dup = dict(orders=[dict(code="1", d0="2027-01-04", mode="B", st="closed", ret=1.0, f=["lu"]), dict(code="1", d0="2027-01-04", mode="A", st="closed", ret=2.0, f=["lu"]),
-                    dict(code="2", d0="2027-01-04", mode="A", st="closed", ret=2.0), dict(code="3", d0="2027-01-04", mode="S", st="closed", ret=2.0, f=["lu"]),
-                    dict(code="4", d0="2027-01-04", mode="A", st="filled", f=["lu"])])
-check("實戰：同檔同天只算一次、沒記條件／做空／未結算的不算", [r for _, r in m.live_rows(_dup)] == [2.0])
+                    dict(code="2", d0="2027-01-04", mode="A", st="closed", ret=2.5), dict(code="3", d0="2027-01-04", mode="S", st="closed", ret=2.6, f=["lu"]),
+                    dict(code="4", d0="2027-01-04", mode="A", st="filled", f=["lu"]), dict(code="5", d0="2027-01-04", mode="AR", st="closed", ret=9.0, f=["lu"], real=False)])
+check("實戰只算 A／AR：B 組、做空、沒記條件、未結算、實際沒買到的都不算", [r for _, r in m.live_rows(_dup)] == [2.0])
 F2_ = m.factor_review(_fs("vol2"), _pol, [], "2027-02-01", skip=("vol2",))
 check("資料不完整的條件這次不檢討", F2_["disabled"] == [])
+_hi = [dict(x, sc=45) for x in _fs("vol2")]   # 分數剛好在門檻，停用 vol2 會讓約三成候選消失
+_hi = [dict(x, sc=45 if "vol2" in x["f"] else 30 if i % 2 else 60) for i, x in enumerate(_hi)]
+F2_ = m.factor_review(_hi, _pol, [], "2027-02-01")
+check("停用後候選會少太多 → 不自動停、改成提醒", F2_["disabled"] == [] and [x["key"] for x in F2_["held"]] == ["vol2"])
 # 機制檔往返：暫停寫入時只更新 factors，policy 原封不動
 _old_path = m.STRAT_PATH; m.STRAT_PATH = os.path.join(tempfile.mkdtemp(), "strategy.json")
 _pol0 = {"多頭": dict(on=True, min_score=55, max_streak=3, need_high=False, tp=0.04), "震盪": dict(on=True, min_score=35, max_streak=3, need_high=False, tp=0.04)}
@@ -943,12 +948,12 @@ with open(m.STRAT_PATH, "w", encoding="utf-8") as f_: json.dump(dict(updated="20
 _ls9 = m.load_strategy
 m.load_strategy = lambda: {}
 with contextlib.redirect_stdout(io.StringIO()):
-    m.optimize_strategy(_fs("vol2"), _days, write=True)
+    m.optimize_strategy([dict(x, sc=80) for x in _fs("vol2")], _days, write=True)
 with open(m.STRAT_PATH, encoding="utf-8") as f_: _st = json.load(f_)
 check("讀不到現行機制檔時不寫入（不會把參數洗掉）", _st["policy"] == _pol0 and "factors" not in _st)
 m.load_strategy = _ls0
 with contextlib.redirect_stdout(io.StringIO()):
-    m.optimize_strategy(_fs("vol2"), _days, write=True)
+    m.optimize_strategy([dict(x, sc=80) for x in _fs("vol2")], _days, write=True)
 with open(m.STRAT_PATH, encoding="utf-8") as f_: _st = json.load(f_)
 check("暫停寫入時 policy 不變、拖累的條件寫進機制檔並讀得回來", _st["policy"] == _pol0 and _st["updated"] == "2025-01-01" and m._disabled_factors(_st) == {"vol2"})
 m.STRAT_PATH = _old_path; m.load_strategy = _ls9
@@ -966,6 +971,18 @@ m.DISABLED_F = set()
 check("停用 vol2 後少 8 分、仍記得觸發過 vol2", e0["score"] - e1["score"] == 8 and "vol2" in e1["fk"] and any("已自動停用" in w for w in e1["warns"]))
 check("停用後加分理由清單沒有它、分數核對一致", sum(p for p, _ in e1["reasons"]) == e1["score"])
 
+
+# 破新高停用時往下退一級，不會輸給只破一年新高的；試算分數和 evaluate 一致
+def _sc(off, **kw):
+    m.DISABLED_F = set(off); e_ = m.evaluate("9999", "測試", dict(_I, **kw), {}, {"state": "多頭"}, D(2026, 12, 31)); m.DISABLED_F = set(); return e_
+check("停用「破歷史新高」→ 改算一年新高 +22，不會變 0 分", _sc([], new_ath=True)["score"] - _sc(["ath"], new_ath=True)["score"] == 8 and _sc(["ath"], new_ath=True)["score"] == _sc(["ath"])["score"])
+check("停用後仍記原本的級別代號", "ath" in _sc(["ath"], new_ath=True)["fk"])
+_var = [dict(new_ath=True, lu_streak=2, nonstop=True, lu_20=5, back_ma60=True), dict(limit_up=False, new_high_250=False, gap_to_high=2, just_under_lvl=True, lvl_cross=False, lu_opened=True), dict(limit_up=False, touched_lu=False, pct=7)]
+_offs = [[], ["ath"], ["ath", "h250"], ["ath", "h250", "h120", "h60"], ["vol2", "nonstop", "near_high"], ["under_lvl", "lu_open", "lu2", "lu20", "touch", "big6", "backma60", "ma2060", "lvl"]]
+check("停用試算（fx_points）和實際計分一致", all(_sc(o_, **v_)["score"] == m.fx_points(_sc(o_, **v_)["fk"], set(o_)) for v_ in _var for o_ in _offs))
+_dp = {"9999": dict(end=D(2026, 12, 31), times=2)}
+_e = m.evaluate("9999", "測試", dict(_I, lu_20=3), _dp, {"state": "多頭"}, D(2026, 12, 31))
+check("處置股條件的試算分數也一致", {"disp", "disp2", "disp_out1"} <= set(_e["fk"]) and _e["score"] == m.fx_points(_e["fk"], set()))
 
 print("全部通過" if not FAIL else "失敗 %d 項" % len(FAIL))
 sys.exit(1 if FAIL else 0)

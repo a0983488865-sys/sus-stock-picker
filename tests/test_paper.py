@@ -676,8 +676,21 @@ many = [SO(str(100 + k), "A", "2026-12-%02d" % (1 + k % 20), "2026-12-%02d" % (2
 SB2 = m.build_scoreboard(dict(orders=many, start="2026-12-01", updated="2026-12-22"), {"stats": {"多頭": {"sure": dict(n=40, win=95.0, avg=0.92)}}}, {}, [], now="t")
 GA2 = SB2["groups"][0]; G2 = SB2["gate"]
 check("計分板 n≥20、回測預期勝率在實際 Wilson 區間外 → 失準", GA2["cmp"]["flag"] == "off" and "勝率比回測差" in GA2["cmp"]["status"])
-check("計分板 真錢門檻：25 筆、勝率 64% 過，平均 +0.92% 沒過（還差 0.08）", G2["items"][0]["ok"] and G2["items"][1]["ok"] and not G2["items"][2]["ok"]
-      and "0.08" in G2["items"][2]["gap"] and not G2["passed"])
+check("真錢門檻：25 筆、20 個買進日 → 日子夠、筆數不夠，沒過", not G2["items"][0]["ok"] and "還差 35 筆" in G2["items"][0]["gap"] and G2["items"][1]["ok"] and not G2["passed"])
+def GT(per_day, rets):
+    """每天 per_day 筆、rets(第幾天, 第幾筆) → 報酬"""
+    o = [SO("%d%02d" % (i, k), "A", str(D(2026, 9, 1) + datetime.timedelta(days=i)), str(D(2026, 9, 2) + datetime.timedelta(days=i)), rets(i, k), qlu=False)
+         for i, c_ in enumerate(per_day) for k in range(c_)]
+    return m.build_scoreboard(dict(orders=o, start="2026-09-01", updated="2026-12-22"), {}, {}, [], now="t")["gate"]
+_ok = lambda g: [x["ok"] for x in g["items"]]
+check("真錢門檻：60 筆、20 天、勝率 67%、平均 +2.33% → 過", GT([3] * 20, lambda i, k: 4.0 if k < 2 else -1.0)["passed"])
+check("真錢門檻：59 筆 → 沒過", _ok(GT([3] * 19 + [2], lambda i, k: 4.0)) == [False, True, True, True])
+check("真錢門檻：60 筆但只有 19 天 → 沒過", _ok(GT([3] * 18 + [6], lambda i, k: 4.0)) == [True, False, True, True])
+_g = GT([1] * 19 + [50], lambda i, k: 5.0 if i == 19 else -1.0)
+check("真錢門檻：一天 50 筆全賺、其他 19 天都賠 → 逐筆看很漂亮，每日平均擋下來（勝率 5%、平均 −0.70%）", _ok(_g) == [True, True, False, False] and _g["items"][2]["now"] == "5.0%" and _g["items"][3]["now"] == "-0.70%")
+check("真錢門檻：平均剛好 +1.00% 不算過（要高於）、勝率剛好 60% 算過", _ok(GT([5] * 20, lambda i, k: 3.0 if k < 3 else -2.0)) == [True, True, True, False])
+_g0 = m.build_scoreboard(dict(orders=[], start="2026-09-01"), {}, {}, [], now="t")["gate"]
+check("真錢門檻：沒有資料 → 四項都沒過、不出錯", _ok(_g0) == [False] * 4 and not _g0["passed"])
 pg = m.scoreboard_page(SB)
 check("計分板網頁可產生，標示確定買得到和樣本不足", "確定買得到" in pg and "樣本不足" in pg and "真錢門檻" in pg)
 

@@ -17,6 +17,9 @@ on:
       unseal:
         description: "驗收：打開封存期單獨列出（1=打開；只在驗收時用）"
         default: "0"
+      opt:
+        description: "順便跑每週優化和條件自動糾錯，只印結果不寫入（1=做）"
+        default: "0"
 permissions:
   contents: read
 jobs:
@@ -38,6 +41,7 @@ jobs:
           SUS_WF: ${{ github.event.inputs.wf }}
           SUS_RANGE: ${{ github.event.inputs.range }}
           SUS_UNSEAL: ${{ github.event.inputs.unseal }}
+          SUS_OPT: ${{ github.event.inputs.opt }}
           SUS_SHORT: ${{ github.event.inputs.wf == '1' && '0' || '1' }}
           SUS_GONE_BUDGET: ${{ github.event.inputs.wf == '1' && '1800' || '' }}
         run: python sus_model.py --backtest ${{ github.event.inputs.days }}

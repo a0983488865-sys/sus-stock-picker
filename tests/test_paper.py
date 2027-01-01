@@ -676,8 +676,26 @@ many = [SO(str(100 + k), "A", "2026-12-%02d" % (1 + k % 20), "2026-12-%02d" % (2
 SB2 = m.build_scoreboard(dict(orders=many, start="2026-12-01", updated="2026-12-22"), {"stats": {"多頭": {"sure": dict(n=40, win=95.0, avg=0.92)}}}, {}, [], now="t")
 GA2 = SB2["groups"][0]; G2 = SB2["gate"]
 check("計分板 n≥20、回測預期勝率在實際 Wilson 區間外 → 失準", GA2["cmp"]["flag"] == "off" and "勝率比回測差" in GA2["cmp"]["status"])
-check("計分板 真錢門檻：25 筆、勝率 64% 過，平均 +0.92% 沒過（還差 0.08）", G2["items"][0]["ok"] and G2["items"][1]["ok"] and not G2["items"][2]["ok"]
-      and "0.08" in G2["items"][2]["gap"] and not G2["passed"])
+check("真錢門檻：25 筆、20 個買進日 → 日子夠、筆數不夠，沒過", not G2["items"][0]["ok"] and "還差 35 筆" in G2["items"][0]["gap"] and G2["items"][1]["ok"] and not G2["passed"])
+def GT(per_day, rets):
+    """每天 per_day 筆、rets(第幾天, 第幾筆) → 報酬"""
+    o = [SO("%d%02d" % (i, k), "A", str(D(2026, 9, 1) + datetime.timedelta(days=i)), str(D(2026, 9, 2) + datetime.timedelta(days=i)), rets(i, k), qlu=False)
+         for i, c_ in enumerate(per_day) for k in range(c_)]
+    return m.build_scoreboard(dict(orders=o, start="2026-09-01", updated="2026-12-22"), {}, {}, [], now="t")["gate"]
+_ok = lambda g: [x["ok"] for x in g["items"]]
+check("真錢門檻：60 筆、20 天、勝率 67%、平均 +2.33% → 過", GT([3] * 20, lambda i, k: 4.0 if k < 2 else -1.0)["passed"])
+check("真錢門檻：59 筆 → 沒過", _ok(GT([3] * 19 + [2], lambda i, k: 4.0)) == [False, True, True, True])
+check("真錢門檻：60 筆但只有 19 天 → 沒過", _ok(GT([3] * 18 + [6], lambda i, k: 4.0)) == [True, False, True, True])
+_g = GT([1] * 19 + [50], lambda i, k: 5.0 if i == 19 else -1.0)
+check("真錢門檻：一天 50 筆全賺、其他 19 天都賠 → 逐筆看很漂亮，每日平均擋下來（勝率 5%、平均 −0.70%）", _ok(_g) == [True, True, False, False] and _g["items"][2]["now"] == "5.0%" and _g["items"][3]["now"] == "-0.70%")
+check("真錢門檻：平均剛好 +1.00% 不算過（要高於）、勝率剛好 60% 算過", _ok(GT([5] * 20, lambda i, k: 3.0 if k < 3 else -2.0)) == [True, True, True, False])
+_base = [SO("x%d" % i, "A", str(D(2026, 9, 1) + datetime.timedelta(days=i % 20)), str(D(2026, 9, 2) + datetime.timedelta(days=i % 20)), 2.0 if i % 3 else -1.0, qlu=False) for i in range(60)]
+_noise = [SO("n%d" % i, md, "2026-11-%02d" % (1 + i), "2026-11-%02d" % (2 + i), rt, **kw) for i, (md, rt, kw) in enumerate(
+    [("A", 90.0, dict(qlu=True)), ("A", -90.0, dict(qlu=None)), ("A", 90.0, dict(qlu=False, real=False)), ("A", 90.0, dict(qlu=True, real=True)), ("AR", -90.0, dict(qlu=False)), ("B", 90.0, {}), ("T", 90.0, dict(qlu=False))])]
+_nw = lambda o: [x["now"] for x in m.build_scoreboard(dict(orders=o, start="2026-09-01", updated="2026-12-22"), {}, {}, [], now="t")["gate"]["items"]]
+check("真錢門檻：鎖漲停、沒成交、還沒判斷、其他組的單混進來，四項數字都不變", _nw(_base) == _nw(_base + _noise) and _nw(_base)[:2] == ["60 筆", "20 天"])
+_g0 = m.build_scoreboard(dict(orders=[], start="2026-09-01"), {}, {}, [], now="t")["gate"]
+check("真錢門檻：沒有資料 → 四項都沒過、不出錯", _ok(_g0) == [False] * 4 and not _g0["passed"])
 pg = m.scoreboard_page(SB)
 check("計分板網頁可產生，標示確定買得到和樣本不足", "確定買得到" in pg and "樣本不足" in pg and "真錢門檻" in pg)
 
@@ -831,13 +849,13 @@ check("官方歷史抓不到時維持原資料", m.fill_taiex_gaps(list(_tb)) ==
 # 真錢門檻：只用確定買得到的筆數，收盤鎖漲停的 A 單再多也不能開門
 m.daily_upto = lambda *a, **k: [bar(D(2026, 1, 1) + datetime.timedelta(days=i), 90, 90, 90, 90.0) for i in range(210)]
 def _gate(n, **kw):
-    os_ = [dict(d0="2026-12-10", d2="2026-12-11", code="G%d" % i, mode="A", st="closed", ret=3.0, **kw) for i in range(n)]
+    os_ = [dict(d0="2026-11-%02d" % (1 + i % 20), d2="2026-11-%02d" % (2 + i % 20), code="G%d" % i, mode="A", st="closed", ret=3.0, **kw) for i in range(n)]
     led_ = dict(orders=os_, updated="2026-12-23")
     m.CORE_STATE.clear(); m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), led_)
     return m.CORE_STATE.get("sat"), m.build_scoreboard(led_, None, None, None)["gate"]["passed"]
-check("只有鎖漲停的單達標 → 衛星仍放現金", _gate(25, qlu=True) == ("cash", False))
-check("鎖漲停但記了有成交、還沒判斷的單 → 也不開門", _gate(25, qlu=True, real=True) == ("cash", False) and _gate(25, qlu=None) == ("cash", False))
-check("確定買得到的達標 → 衛星才可出手，和計分板一致", _gate(25, qlu=False) == ("go", True) and _gate(19, qlu=False) == ("cash", False))
+check("只有鎖漲停的單達標 → 衛星仍放現金", _gate(66, qlu=True) == ("cash", False))
+check("鎖漲停但記了有成交、還沒判斷的單 → 也不開門", _gate(66, qlu=True, real=True) == ("cash", False) and _gate(66, qlu=None) == ("cash", False))
+check("確定買得到的達標 → 衛星才可出手，和計分板一致", _gate(66, qlu=False) == ("go", True) and _gate(59, qlu=False) == ("cash", False))
 check("帳本讀取失敗 → 衛星放現金", (m.core_html(dict(state="多頭", snap_date=D(2026, 12, 23)), {}), m.CORE_STATE.get("sat"))[1] == "cash")
 
 # 模擬單「累積」和計分板同口徑（同日平分、逐日複利），不再是每筆報酬直接相加
@@ -950,9 +968,9 @@ m.BARS.clear(); m.BARS.update(_ob); m._yahoo = _oy; m.http_json = _om
 _logs = []; _ol = m.log; m.log = lambda x: _logs.append(x)
 _E = lambda c, sc, lock, prev: dict(code=c, name="N" + c, score=sc, lu_lock=lock, I=dict(c=m.limit_up(prev), prev=prev))
 _pr = [_E("1", 90, True, 100), _E("2", 50, False, 100), _E("3", 95, True, 6000), _E("4", 80, True, 100), _E("5", 70, True, 100)]
-m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (False, "筆數 0 筆（還差 20 筆）"))
+m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (False, "筆數 0 筆（還差 60 筆）"))
 _t = "\n".join(_logs)
-check("門檻沒過 → 寫試單名單和「先放現金」，不寫「可以買」", "試單名單" in _t and "先放現金" in _t and "還差 20 筆" in _t and "可以買" not in _t)
+check("門檻沒過 → 寫試單名單和「先放現金」，不寫「可以買」", "試單名單" in _t and "先放現金" in _t and "還差 60 筆" in _t and "可以買" not in _t)
 check("通知順序：沒鎖死的在前、買不起一股的跳過、最多 3 檔", [l.split()[1][1:] for l in _logs if "・" in l] == ["2", "1", "4"])
 check("模擬單 AR 組和通知用同一個順序", [e["code"] for e in m.buy_order(_pr, 6000)][:3] == ["2", "1", "4"])
 _logs.clear(); m.notify_lines({"state": "震盪"}, [], _pr, D(2026, 12, 31), "13:05", False, (True, ""))

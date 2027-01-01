@@ -1981,7 +1981,9 @@ def paper_html(led):
 # 只讀模擬單帳本、data/strategy.json、backtest_summary.json 和 0050 收盤價做統計，不改任何選股、評分、門檻或模擬單買賣規則。
 # 只用已經結算的單（賣出那天收盤後才知道的報酬）和清單日期以前的 0050 收盤，沒有用到之後的資料。
 SB_MIN_N = 20                                   # 筆數不足這個數 → 標「樣本不足」，也不判斷是否失準
-SB_GATE = dict(n=20, win=60.0, avg=1.0)         # 真錢門檻：A 組（確定買得到）至少 20 筆、勝率 ≥60%、平均扣成本 >+1%
+# 真錢門檻（使用者 2027-01-01 決定從 20 筆加嚴）：A 組（確定買得到）至少 60 筆、分散在至少 20 個不同買進日，
+# 勝率 ≥60%、平均扣成本 >+1%（先算每個買進日的平均，再對日子平均；同一天好幾檔一起漲跌，不能當成好幾次獨立證據）
+SB_GATE = dict(n=60, days=20, win=60.0, avg=1.0)
 SB_GROUPS = (("A", "A 尾盤版"), ("AR", "A 震盪減量"), ("B", "B 收盤後版"), ("C", "C 波段試跑"), ("T", "T 轉多預警試跑"), ("S", "S 做空試跑"))
 SB_QUEUE = ("A", "AR", "T")                     # 13:25 漲停價掛買的組：主數字只算確定買得到的
 
@@ -2026,6 +2028,17 @@ def sb_stats(rows):
     return dict(n=n, win=w, winp=round(w * 100 / n, 1) if n else None, lo=lo, hi=hi, avg=round(avg, 2) if n else None,
                 sd=round(sd, 2) if sd is not None else None, cum=round((eq - 1) * 100, 2) if n else None, mdd=round(mdd, 2) if n else None,
                 small=n < SB_MIN_N, first=min(o["d0"] for o in rows) if n else None, last=max(str(o.get("d2") or o["d0"]) for o in rows) if n else None)
+
+def sb_daily(rows):
+    """依買進日（d0）先算每天的勝率和平均報酬，再對日子平均 → (買進日數, 勝率%, 平均%)；沒有單 → (0, None, None)"""
+    by = {}
+    for o in rows:
+        if o.get("ret") is not None:
+            by.setdefault(str(o["d0"])[:10], []).append(o["ret"])
+    if not by:
+        return 0, None, None
+    k = len(by)
+    return k, sum(sum(1 for x in v if x > 0) / len(v) for v in by.values()) / k * 100, sum(sum(v) / len(v) for v in by.values()) / k
 
 def sb_etf(bars, d_from, d_to):
     """同期 0050：d_from 收盤（沒有那天就用之前最近一天）買進持有到 d_to 收盤；最大回落用每天收盤算。只用 d_to 以前的收盤。
@@ -2121,17 +2134,22 @@ def build_scoreboard(led, strat, bt, etf_bars, now=None):
             g["real_yes_locked"] = sum(1 for o in closed if o.get("real") is True and o.get("qlu") is not False)
         groups.append(g)
     A = next(g for g in groups if g["mode"] == "A")["main"]
+    G = SB_GATE
+    days, dwin, davg = sb_daily([o for o in orders if o.get("mode", "B") == "A" and o.get("st") == "closed" and sb_sure(o)])
+    def gap_(ok, txt):
+        return "還沒有資料" if not days else "達標" if ok else txt
+    ok_w, ok_a = bool(days) and dwin >= G["win"] - 1e-9, bool(days) and davg > G["avg"] + 1e-9
     items = [
-        dict(k="筆數", need="至少 %d 筆" % SB_GATE["n"], now="%d 筆" % A["n"], ok=A["n"] >= SB_GATE["n"],
-             gap=("還差 %d 筆" % (SB_GATE["n"] - A["n"])) if A["n"] < SB_GATE["n"] else "達標"),
-        dict(k="勝率", need="≥ %.0f%%" % SB_GATE["win"], now=("%.1f%%（Wilson 下界 %.1f%%）" % (A["winp"], A["lo"])) if A["n"] else "—",
-             ok=bool(A["n"]) and A["winp"] >= SB_GATE["win"],
-             gap=("還差 %.1f 個百分點" % (SB_GATE["win"] - A["winp"])) if A["n"] and A["winp"] < SB_GATE["win"] else ("達標" if A["n"] else "還沒有資料")),
-        dict(k="平均（扣成本）", need="> %+.1f%%" % SB_GATE["avg"], now=("%+.2f%%" % A["avg"]) if A["n"] else "—",
-             ok=bool(A["n"]) and A["avg"] > SB_GATE["avg"],
-             gap=("還差 %.2f 個百分點" % (SB_GATE["avg"] - A["avg"])) if A["n"] and A["avg"] <= SB_GATE["avg"] else ("達標" if A["n"] else "還沒有資料")),
+        dict(k="筆數", need="至少 %d 筆" % G["n"], now="%d 筆" % A["n"], ok=A["n"] >= G["n"],
+             gap=("還差 %d 筆" % (G["n"] - A["n"])) if A["n"] < G["n"] else "達標"),
+        dict(k="買進日", need="至少 %d 個不同日子" % G["days"], now="%d 天" % days, ok=days >= G["days"],
+             gap=("還差 %d 天" % (G["days"] - days)) if days < G["days"] else "達標"),
+        dict(k="勝率（每日平均）", need="≥ %.0f%%" % G["win"], now=("%.1f%%" % dwin) if days else "—", ok=ok_w,
+             gap=gap_(ok_w, "還差 %.1f 個百分點" % (G["win"] - (dwin or 0)))),
+        dict(k="平均（扣成本，每日平均）", need="> %+.1f%%" % G["avg"], now=("%+.2f%%" % davg) if days else "—", ok=ok_a,
+             gap=gap_(ok_a, "還差 %.2f 個百分點" % (G["avg"] - (davg or 0)))),
     ]
-    gate = dict(rule="A 尾盤版（只算確定買得到的）至少 %d 筆、勝率 ≥%.0f%%、平均扣成本 >%+.1f%%，三項都過才考慮真錢" % (SB_GATE["n"], SB_GATE["win"], SB_GATE["avg"]),
+    gate = dict(rule="A 尾盤版（只算確定買得到的）至少 %d 筆、分散在至少 %d 個買進日，勝率 ≥%.0f%%、平均扣成本 >%+.1f%%（先算每天平均再看整體），四項都過才考慮真錢" % (G["n"], G["days"], G["win"], G["avg"]),
                 items=items, passed=all(x["ok"] for x in items))
     c = (bt or {}).get("cand") or {}
     weak = None
@@ -2588,7 +2606,8 @@ def core_html(M, led):
             % (format(SAT_CAP, ","), format(SAT_POS["多頭"], ","), SAT_MAXN, format(SAT_POS["震盪"], ","), SAT_MAXN))
     today_amt = SAT_POS.get(st, 0)
     if not ok:
-        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 20 筆、勝率 60%% 以上、平均每筆 +1%% 以上，只算確定買得到的，目前 %d 筆），最多用零股試單。達標後：%s" % (n, plan)
+        sat = "先放現金。模擬單還沒達標（尾盤版 A 需累積 %d 筆、分散在 %d 個買進日，勝率 %.0f%% 以上、平均高於 +%.0f%%，只算確定買得到的，目前 %d 筆），最多用零股試單。達標後：%s" % (
+            SB_GATE["n"], SB_GATE["days"], SB_GATE["win"], SB_GATE["avg"], n, plan)
     elif st == "多頭":
         sat = "今天大盤多頭：可以出手，每檔約 %s 元、最多 %d 檔，買「買進候選」做尾盤隔日沖。%s" % (format(today_amt, ","), SAT_MAXN, plan)
     elif st == "震盪":
